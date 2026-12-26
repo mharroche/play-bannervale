@@ -1,0 +1,282 @@
+// Hex battle engine. State is plain JSON; apply() mutates it and returns events for the client to animate.
+import { UNITS } from './units.js';
+import { SPELLS, SPELL_CAP, MEND_CAP, spellDamage } from './spells.js';
+import { rand, randInt } from './rng.js';
+
+export const W = 13, H = 9, MAX_ROUNDS = 40;
+const xy = (h) => [h % W, Math.floor(h / W)];
+const at = (x, y) => (x >= 0 && x < W && y >= 0 && y < H ? y * W + x : -1);
+const NB = Array.from({ length: W * H }, (_, h) => {
+  const [x, y] = xy(h), o = y & 1;
+  return [[x - 1, y], [x + 1, y], [x - 1 + o, y - 1], [x + o, y - 1], [x - 1 + o, y + 1], [x + o, y + 1]].map(([a, b]) => at(a, b)).filter((n) => n >= 0);
+});
+export const neighbors = (h) => NB[h];
+export function dist(a, b) {
+  const c = (h) => { const [x, y] = xy(h); const q = x - ((y - (y & 1)) >> 1); return [q, y]; };
+  const [q1, r1] = c(a), [q2, r2] = c(b);
+  return (Math.abs(q1 - q2) + Math.abs(r1 - r2) + Math.abs(q1 + r1 - q2 - r2)) / 2;
+}
+const ROWS = [4, 2, 6, 0, 8, 3];
+export const WALL_X = 9, GATE_Y = 4;
+
+// side: { player, hero: {atk,def,power,focus,spells,name}|null, army: [{id,n}] }
+export function createBattle({ seed, sides, siege = 0, terrain = 'grass' }) {
+  const b = { seed: seed | 0, round: 0, terrain, siege, walls: {}, rocks: [], stacks: [], sides: [], queue: [], active: -1, winner: null, retreated: null };
+  sides.forEach((s, i) => {
+    const h = s.hero || {};
+    b.sides.push({ player: s.player ?? null, hero: s.hero ? { ...s.hero } : null, atk: h.atk || 0, def: h.def || 0, power: h.power || 0, focus: h.focus || 0, spells: h.spells || [], cast: false });
+    s.army.filter((a) => a && a.n > 0).forEach((a, k) => {
+      const u = UNITS[a.id];
+      b.stacks.push({ i: b.stacks.length, side: i, id: a.id, n: a.n, n0: a.n, hp: u.hp, hex: at(i ? W - 1 : 0, ROWS[k % ROWS.length]), hex0: at(i ? W - 1 : 0, ROWS[k % ROWS.length]), fx: [], ret: 0, steeled: u.traits.includes('steady'), mended: false, waited: false, defending: false });
+    });
+  });
+  if (siege) for (let y = 0; y < H; y++) b.walls[at(WALL_X, y)] = y === GATE_Y ? 60 + 40 * siege : 100 + 60 * siege;
+  else {
+    const n = randInt(b, 3, 6);
+    for (let k = 0; k < n; k++) { const h = at(randInt(b, 3, W - 4), randInt(b, 0, H - 1)); if (!b.rocks.includes(h)) b.rocks.push(h); }
+  }
+  if (siege) b.walls0 = { ...b.walls };
+  const ev = []; startRound(b, ev); b.opening = ev;
+  return b;
+}
+export const alive = (b, side) => b.stacks.filter((s) => s.n > 0 && (side === undefined || s.side === side));
+const U = (s) => UNITS[s.id];
+const has = (s, t) => U(s).traits.includes(t);
+const fac = (s) => U(s).faction;
+export const fx = (s, stat) => s.fx.reduce((m, f) => (f.stat === stat ? m + f.amt : m), 0);
+export const speedOf = (s) => Math.max(1, U(s).speed + fx(s, 'speed'));
+export const totalHp = (s) => (s.n > 0 ? (s.n - 1) * U(s).hp + s.hp : 0);
+export const stackAt = (b, h) => b.stacks.find((s) => s.n > 0 && s.hex === h);
+
+function blocked(b, h, side) {
+  if (b.rocks.includes(h)) return true;
+  if (b.walls[h] > 0 && !(side === 1 && xy(h)[1] === GATE_Y)) return true;
+  return !!stackAt(b, h);
+}
+export function reachable(b, s) {
+  const max = s.fx.some((f) => f.root) ? 0 : speedOf(s), out = new Map([[s.hex, 0]]);
+  if (has(s, 'fly')) {
+    if (max) for (let h = 0; h < W * H; h++) if (h !== s.hex && !blocked(b, h, s.side) && dist(s.hex, h) <= max) out.set(h, dist(s.hex, h));
+    return out;
+  }
+  let fr = [s.hex];
+  for (let d = 1; d <= max && fr.length; d++) {
+    const nx = [];
+    for (const h of fr) for (const n of NB[h]) if (!out.has(n) && !blocked(b, n, s.side)) { out.set(n, d); nx.push(n); }
+    fr = nx;
+  }
+  return out;
+}
+/** the hexes walked from a stack's place to a hex it can reach, both ends included; flyers go straight there */
+function route(s, reach, hex) {
+  if (has(s, 'fly')) return [s.hex, hex];
+  const p = [hex]; for (let h = hex; h !== s.hex;) { const d = reach.get(h) - 1; h = NB[h].find((n) => reach.get(n) === d); if (h === undefined) return [s.hex, hex]; p.unshift(h); }
+  return p;
+}
+export function canShoot(b, s) { return has(s, 'shot') && !NB[s.hex].some((h) => { const t = stackAt(b, h); return t && t.side !== s.side; }); }
+
+export function estimate(b, s, t, { ranged = false, moved = 0, n = s.n, from = s.hex, retal = false } = {}) {
+  const a = U(s), d = U(t), A = b.sides[s.side], D = b.sides[t.side];
+  let atk = a.atk + A.atk + fx(s, 'atk'), def = d.def + D.def + fx(t, 'def') + (t.defending ? 3 : 0);
+  let m = Math.min(2, Math.max(0.4, 1 + 0.04 * (atk - def)));
+  if (ranged) {
+    m *= 1 + fx(s, 'aim');
+    if (dist(from, t.hex) > 6) m *= 0.5;
+    if (has(t, 'guard')) m *= 0.75;
+    if (fac(t) === 'spire') m *= 0.85;
+    if (b.siege && t.side === 1 && b.walls[at(WALL_X, xy(t.hex)[1])] > 0) m *= 0.6;
+  } else {
+    if (has(s, 'shot')) m *= 0.6;
+    if (fac(t) === 'forge') m *= 0.9;
+    if (fac(s) === 'iron' && t.n < t.n0) m *= 1.12;
+    if (has(s, 'charge')) m *= 1 + Math.min(0.25, 0.05 * moved);
+    if (fac(s) === 'moor') m *= 1 + Math.min(0.15, 0.03 * moved);
+  }
+  if (fac(s) === 'night' && !s.struck && !retal) m *= 1.3;
+  if (fac(t) === 'sand' && !t.hazed) m *= 0.7;
+  if (fac(s) === 'ash') m *= 1 + Math.min(0.2, 0.04 * b.round);
+  if (fac(t) === 'crown' && NB[t.hex].some((h) => { const q = stackAt(b, h); return q && q !== t && q.side === t.side; })) m *= 0.9;
+  return [a.dmg[0] * n * m, a.dmg[1] * n * m];
+}
+const roll = (b, [lo, hi]) => Math.max(1, Math.round(lo + rand(b) * (hi - lo)));
+
+function hurt(b, t, dmg, ev, why, src) {
+  const before = t.n, left = totalHp(t) - dmg, hp = U(t).hp;
+  if (left <= 0) { t.n = 0; t.hp = 0; } else { t.n = Math.ceil(left / hp); t.hp = left - (t.n - 1) * hp; }
+  ev.push({ t: 'hit', to: t.i, from: src?.i, dmg, killed: before - t.n, n: t.n, why });
+  if (!t.n) {
+    ev.push({ t: 'fall', to: t.i });
+    for (const o of alive(b)) if (fac(o) === 'grave') heal(o, Math.round(o.n0 * U(o).hp * 0.07), ev, 0, 'compost');
+  }
+  return before - t.n;
+}
+function heal(s, amt, ev, revive, why) {
+  if (s.n <= 0) return;
+  const hp = U(s).hp, maxN = Math.max(s.n, Math.min(s.n0, s.n + Math.floor(s.n0 * revive)));
+  const tot = Math.min(maxN * hp, totalHp(s) + amt), was = totalHp(s);
+  if (tot <= was) return;
+  s.n = Math.ceil(tot / hp); s.hp = tot - (s.n - 1) * hp;
+  ev.push({ t: 'heal', to: s.i, amt: tot - was, n: s.n, why });
+}
+function strike(b, s, t, ev, opt) {
+  const twin = has(s, 'twin') && !opt.retal;
+  for (let k = 0; k < (twin ? 2 : 1) && s.n > 0 && t.n > 0; k++) {
+    const dmg = Math.max(1, Math.round(roll(b, estimate(b, s, t, opt)) * (twin ? 0.6 : 1) * (opt.mul || 1)));
+    const dealt = Math.min(dmg, totalHp(t)), t0 = t.n;
+    hurt(b, t, dmg, ev, opt.ranged ? 'shot' : opt.retal ? 'retaliate' : 'melee', s);
+    if (has(s, 'raise')) raise(b, s, t0 - t.n, t, ev);
+    if (has(s, 'venom') && t.n > 0) t.fx.push({ stat: 'poison', amt: Math.max(1, Math.round(dealt * 0.125)), rounds: 2 });
+    if (!opt.ranged) {
+      if (has(s, 'drain')) heal(s, Math.round(dealt * 0.25), ev, 0, 'drain');
+      if (fac(s) === 'green' && t.n > 0 && !t.fx.some((f) => f.sodden)) t.fx.push({ stat: 'speed', amt: -1, hold: true, sodden: true, own: t.i === b.active }); // lasts until the end of its next turn
+      if (has(t, 'thorns') && s.n > 0) hurt(b, s, Math.max(1, Math.round(dealt * 0.15)), ev, 'thorns', t);
+    }
+  }
+  if (!opt.retal) s.struck = true; t.hazed = true;
+}
+/** the hexes behind b, seen from its neighbour a */
+function beyond(a, b, n) {
+  const c = (h) => { const [x, y] = xy(h); return [x - ((y - (y & 1)) >> 1), y]; }, [q1, r1] = c(a), [q2, r2] = c(b), out = [];
+  for (let k = 1; k <= n; k++) { const q = q2 + (q2 - q1) * k, r = r2 + (r2 - r1) * k, h = at(q + ((r - (r & 1)) >> 1), r); if (h < 0) break; out.push(h); }
+  return out;
+}
+/** who else a great beast hits when it strikes t from a hex: [stack, share of the damage] */
+export function alsoHit(b, s, t, from = s.hex) {
+  const on = (hs, k) => hs.map((h) => stackAt(b, h)).filter((q) => q && q !== t && q !== s && q.side !== s.side).map((q) => [q, k]);
+  if (has(s, 'breath')) return on(beyond(from, t.hex, 2), 0.7);
+  if (has(s, 'triple')) return on(NB[from], 0.7).slice(0, 2);
+  if (has(s, 'trample')) return on(NB[t.hex], 0.5);
+  return [];
+}
+/** the dead get up on the killer's side: one group, which grows */
+function raise(b, s, killed, t, ev) {
+  const n = Math.floor(killed * U(t).hp * 0.5 / UNITS.skeleton.hp); if (n < 1) return;
+  let k = b.stacks.find((q) => q.risen && q.side === s.side && q.n > 0);
+  if (k) { k.n += n; k.n0 = Math.max(k.n0, k.n); } else {
+    const free = [...Array(W * H).keys()].filter((h) => !blocked(b, h, s.side)).sort((p, q) => dist(p, s.hex) - dist(q, s.hex) || p - q)[0]; if (free === undefined) return;
+    k = { i: b.stacks.length, side: s.side, id: 'skeleton', n, n0: n, hp: UNITS.skeleton.hp, hex: free, hex0: free, fx: [], ret: 1, steeled: true, mended: false, waited: false, defending: false, risen: true }; b.stacks.push(k);
+  }
+  ev.push({ t: 'raise', to: k.i, n: k.n, amt: n, hex: k.hex });
+}
+function melee(b, s, t, moved, ev) {
+  const light = totalHp(s) < totalHp(t) * 0.1; // tiny decoys do not use up a retaliation
+  const more = alsoHit(b, s, t);
+  strike(b, s, t, ev, { moved });
+  for (const [o, mul] of more) if (o.n > 0 && s.n > 0) strike(b, s, o, ev, { moved, mul });
+  if (has(s, 'quake') && t.n > 0) { t.ret = 0; const [h] = beyond(s.hex, t.hex, 1); if (h !== undefined && !b.rocks.includes(h) && !(b.walls[h] > 0) && !stackAt(b, h)) { ev.push({ t: 'shove', to: t.i, from: t.hex, hex: h }); t.hex = h; } }
+  if (has(s, 'cleave') && s.n > 0) {
+    const o = NB[s.hex].map((h) => stackAt(b, h)).find((q) => q && q.side !== s.side && q !== t);
+    if (o) strike(b, s, o, ev, { mul: 0.5, moved });
+  }
+  if (s.n > 0 && t.n > 0 && !has(s, 'swift') && t.ret > 0 && !t.fx.some((f) => f.skip)) {
+    if (!light) t.ret--;
+    strike(b, t, s, ev, { retal: true });
+  }
+}
+
+function startRound(b, ev) {
+  b.round++;
+  ev.push({ t: 'round', n: b.round });
+  for (const side of b.sides) side.cast = false;
+  for (const s of alive(b)) {
+    s.ret = has(s, 'ready') ? 2 : 1; s.waited = false;
+    for (const f of s.fx.filter((f) => f.stat === 'poison')) if (s.n > 0) hurt(b, s, f.amt, ev, 'poison');
+    if (s.n > 0 && has(s, 'regen')) heal(s, U(s).hp, ev, 0, 'regen');
+    if (b.round > 1) { for (const f of s.fx) if (!f.hold) f.rounds--; s.fx = s.fx.filter((f) => f.hold || f.rounds > 0); }
+  }
+  if (b.siege) siegeRound(b, ev);
+  b.queue = alive(b).sort((p, q) => initOf(q) - initOf(p) || ((p.side + b.round) % 2) - ((q.side + b.round) % 2) || p.i - q.i).map((s) => s.i);
+  if (!checkEnd(b, ev)) next(b, ev);
+}
+const initOf = (s) => U(s).init + fx(s, 'speed');
+function siegeRound(b, ev) {
+  const up = Object.keys(b.walls).map(Number).filter((h) => b.walls[h] > 0);
+  if (up.length && b.round > 1) { // the attacker's ram works on the gate first, then a random section
+    const gate = at(WALL_X, GATE_Y), h = b.walls[gate] > 0 ? gate : up[randInt(b, 0, up.length - 1)];
+    b.walls[h] = Math.max(0, b.walls[h] - 60); ev.push({ t: 'ram', hex: h, left: b.walls[h] });
+  }
+  const foes = alive(b, 0);
+  if (foes.length) { const t = foes[randInt(b, 0, foes.length - 1)]; hurt(b, t, Math.round(20 * b.siege + 0.02 * totalHp(t)), ev, 'tower'); }
+}
+function checkEnd(b, ev) {
+  if (b.winner !== null) return true;
+  const a = alive(b, 0).length, d = alive(b, 1).length;
+  if (a && d && b.round <= MAX_ROUNDS) return false;
+  b.winner = a && !d ? 0 : 1; // stalemates go to the defender
+  b.active = -1; ev.push({ t: 'end', winner: b.winner });
+  return true;
+}
+function next(b, ev) {
+  for (;;) {
+    if (checkEnd(b, ev)) return;
+    if (!b.queue.length) return startRound(b, ev);
+    const s = b.stacks[b.queue.shift()];
+    if (s.n <= 0) continue;
+    s.defending = false;
+    const sk = s.fx.find((f) => f.skip);
+    if (sk) { s.fx = s.fx.filter((f) => f !== sk); ev.push({ t: 'skip', to: s.i }); continue; }
+    b.active = s.i; ev.push({ t: 'turn', to: s.i });
+    return;
+  }
+}
+function endTurn(b, s, ev) { s.fx = s.fx.filter((f) => !f.root && !(f.sodden && !f.own)); for (const f of s.fx) if (f.sodden) f.own = false; next(b, ev); }
+
+export function spellTargets(b, side, id) {
+  const sp = SPELLS[id], S = b.sides[side];
+  if (!sp || S.cast || S.focus < sp.cost || !S.spells.includes(id)) return [];
+  const ally = sp.kind === 'buff' || sp.kind === 'mend';
+  return alive(b).filter((t) => (t.side === side) === ally
+    && !(sp.kind === 'control' && t.steeled)
+    && !(sp.kind === 'mend' && (t.mended || totalHp(t) >= t.n0 * U(t).hp))
+    && !(sp.stat && t.fx.some((f) => f.spell === id)));
+}
+export const spellHit = (b, side, id, t) => Math.round(Math.min(spellDamage(SPELLS[id], b.sides[side].power), SPELL_CAP * t.n0 * U(t).hp) * (fac(t) === 'spire' ? 0.85 : 1));
+
+// Actions: move{hex} attack{target,from} shoot{target} wall{hex,from} wait defend cast{spell,target} retreat
+export function apply(b, side, act) {
+  const bad = (m) => { throw new Error(m); };
+  if (b.winner !== null) bad('The battle is over');
+  const s = b.stacks[b.active], ev = [];
+  if (!s || s.side !== side) bad('Not your turn');
+  const foe = () => { const t = b.stacks[act.target]; if (!t || t.n <= 0 || t.side === side) bad('Invalid target'); return t; };
+  const go = (hex) => {
+    const r = reachable(b, s); if (!r.has(hex)) bad('Cannot reach that hex');
+    const d = r.get(hex); if (hex !== s.hex) { ev.push({ t: 'move', to: s.i, from: s.hex, hex, path: route(s, r, hex) }); s.hex = hex; } return d;
+  };
+  switch (act.type) {
+    case 'move': if (act.hex === s.hex) bad('Already there'); go(act.hex); endTurn(b, s, ev); break;
+    case 'attack': {
+      const t = foe(), from = act.from ?? s.hex; if (!NB[from]?.includes(t.hex)) bad('Too far away');
+      const d = go(from); melee(b, s, t, d, ev); endTurn(b, s, ev); break;
+    }
+    case 'shoot': { const t = foe(); if (!canShoot(b, s)) bad('Cannot shoot now'); strike(b, s, t, ev, { ranged: true }); endTurn(b, s, ev); break; }
+    case 'wall': {
+      const from = act.from ?? s.hex; if (side !== 0 || !(b.walls[act.hex] > 0) || !NB[from]?.includes(act.hex)) bad('No wall there');
+      go(from); const [lo, hi] = U(s).dmg; b.walls[act.hex] = Math.max(0, b.walls[act.hex] - roll(b, [lo * s.n * 0.5, hi * s.n * 0.5]));
+      ev.push({ t: 'ram', hex: act.hex, left: b.walls[act.hex], by: s.i }); endTurn(b, s, ev); break;
+    }
+    case 'wait': if (s.waited) bad('Already waited'); s.waited = true; {
+      // waiting stacks act last, slowest first
+      const k = b.queue.findIndex((i) => b.stacks[i].waited && initOf(b.stacks[i]) > initOf(s));
+      b.queue.splice(k < 0 ? b.queue.length : k, 0, s.i); ev.push({ t: 'wait', to: s.i }); next(b, ev);
+    } break;
+    case 'defend': s.defending = true; ev.push({ t: 'defend', to: s.i }); endTurn(b, s, ev); break;
+    case 'cast': cast(b, side, act, ev, bad); if (!checkEnd(b, ev) && b.stacks[b.active].n <= 0) next(b, ev); break;
+    case 'retreat': if (!b.sides[side].hero) bad('No hero to lead a retreat'); b.retreated = side; b.winner = 1 - side; b.active = -1; ev.push({ t: 'end', winner: b.winner, retreat: true }); break;
+    default: bad('Unknown action');
+  }
+  return ev;
+}
+function cast(b, side, act, ev, bad) {
+  const sp = SPELLS[act.spell], S = b.sides[side], t = b.stacks[act.target];
+  if (!t || !spellTargets(b, side, act.spell).includes(t)) bad('Cannot cast that');
+  S.cast = true; S.focus -= sp.cost; ev.push({ t: 'cast', side, spell: act.spell, to: t.i });
+  if (sp.kind === 'damage') {
+    const near = sp.splash ? NB[t.hex].map((h) => stackAt(b, h)).filter(Boolean) : [];
+    hurt(b, t, spellHit(b, side, act.spell, t), ev, 'spell');
+    for (const o of near) if (o.n > 0) hurt(b, o, Math.round(spellHit(b, side, act.spell, o) / 2), ev, 'spell');
+  } else if (sp.kind === 'mend') { t.mended = true; heal(t, spellDamage(sp, S.power), ev, MEND_CAP, 'spell'); }
+  else if (sp.kind === 'control') { t.steeled = true; t.fx.push(sp.root ? { root: true, hold: true } : { skip: true, hold: true }); }
+  else t.fx.push({ stat: sp.stat, amt: sp.amt, rounds: sp.rounds, spell: act.spell });
+}
+export const survivors = (b, side) => b.stacks.filter((s) => s.side === side && s.n > 0).map((s) => ({ id: s.id, n: s.n }));

@@ -1,0 +1,94 @@
+// The chat box: General (talk, whispers and news together), one tab for each person you whisper with, and the battle log.
+import { UNITS } from '/shared/units.js'; import { SPELLS } from '/shared/spells.js';
+const $ = (q) => document.querySelector(q), esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/** the player colours, light enough to read on dark leather */
+const INK = ['#ff9385', '#8fc4ff', '#9be084', '#e3a8f2'], ink = (p) => (p === null || p === undefined ? '#cdbf9f' : INK[p]);
+const read = (box, k, d) => { try { return JSON.parse(box.getItem(k)) ?? d; } catch { return d; } }, hm = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+export const small = () => innerWidth <= 820 || innerHeight <= 520;
+
+export class Chat {
+  /** S: the shared state, send(body): posts a message, hint(text): a short notice on the screen */
+  constructor(S, send, hint) { Object.assign(this, { S, send, hint, tab: 'all', open: false, own: [], war: [], news: [], seen: {}, last: null, room: null, tabs: new Set(), drawn: '' }); addEventListener('resize', () => this.place()); }
+  get chat() { return this.S.lobby?.chat || []; }
+  name(p) { return this.S.lobby.seats[p]?.name || 'Someone'; }
+  /** the seats of other people who can read a whisper */
+  others() { return this.S.lobby.seats.map((s, i) => i).filter((i) => { const s = this.S.lobby.seats[i]; return i !== this.S.seat && !s.open && (!s.ai || s.sub); }); }
+  now() { return Date.now() + (this.S.skew || 0); }
+  keep() { try { sessionStorage['bvLog:' + this.room] = JSON.stringify({ own: this.own, war: this.war }); } catch { /* full or forbidden */ } }
+
+  /** a match is opened: brings back what this browser had noted before a reload */
+  enter() {
+    const { S } = this; if (this.room !== S.room) { this.room = S.room; const k = read(sessionStorage, 'bvLog:' + S.room, {}); this.own = k.own || []; this.war = k.war || []; this.seen = read(localStorage, 'bvSeen:' + S.room, {}); this.tab = 'all'; this.tabs = new Set(); this.last = this.chat.at(-1)?.at || 0; this.wasGame = false; }
+  }
+  /** called with every message from the server, after the game has taken it in */
+  update() {
+    const { S } = this, me = S.seat; this.enter();
+    if (S.view && !this.wasGame) { this.wasGame = true; this.open = !small() && localStorage.bvChat !== '0'; }
+    for (const m of this.chat) if (m.to !== undefined) this.tabs.add(m.p === me ? m.to : m.p);
+    const fresh = this.chat.filter((m) => m.at > this.last && m.p !== me); this.last = Math.max(this.last, this.chat.at(-1)?.at || 0);
+    if (fresh.length) { const m = fresh.at(-1); this.S.ping?.(m); if (!this.open || $('#dlg').open) this.hint(`${m.name}${m.to === undefined ? '' : ' whispers'}: ${m.t}`); }
+    this.draw();
+  }
+  /** a line only this player sees: what was found, learned or lost */
+  say(text) { this.own.push({ text, at: this.now() }); if (this.own.length > 80) this.own.shift(); this.keep(); this.draw(); }
+  /** true when news can go to the box alone, because it is in view */
+  get takes() { return this.open && !small() && !$('#dlg').open; }
+
+  // ---- the battle log
+  fight(html, cls = '') { this.war.push([html, cls]); if (this.war.length > 240) this.war.splice(0, 40); clearTimeout(this.t); this.t = setTimeout(() => { this.keep(); this.draw(); }, 40); }
+  who(b, side) { const s = b.sides[side]; return `<b style="color:${ink(s.player)}">${esc(s.hero ? s.hero.name : s.player === null ? 'Guards' : this.S.view.players[s.player].name)}</b>`; }
+  begins(b) { this.fight(`${this.who(b, 0)} against ${this.who(b, 1)}`, 'cut'); }
+  /** one event of a battle, told as it happens on the field */
+  event(e, b) {
+    const u = (i) => `<b style="color:${ink(b.sides[b.stacks[i].side].player)}">${UNITS[b.stacks[i].id].name}</b>`, T = e.to !== undefined ? u(e.to) : '', A = e.from !== undefined && e.t === 'hit' ? u(e.from) : '';
+    if (e.t === 'raise') this.fight(`${e.amt} dead rise again as ${T}.`); if (e.t === 'shove') this.fight(`${T} is knocked back and stunned.`);
+    if (e.t === 'hit') { const n = `<em>${e.dmg}</em>`, dead = e.killed ? `. ${e.killed} ${e.killed === 1 ? 'falls' : 'fall'}` : ''; this.fight(({ melee: `${A} hits ${T} for ${n}`, shot: `${A} shoots ${T} for ${n}`, retaliate: `${A} strikes back at ${T} for ${n}`, thorns: `The thorns of ${A} hurt ${T} for ${n}`, poison: `Venom hurts ${T} for ${n}`, tower: `The tower shoots ${T} for ${n}`, spell: `The spell hits ${T} for ${n}` }[e.why] || `${T} takes ${n}`) + dead + '.'); }
+    else if (e.t === 'fall') this.fight(`${T} is wiped out.`, 'bad'); else if (e.t === 'heal') this.fight(`${T} regains <em class="up">${e.amt}</em> health.`); else if (e.t === 'cast') this.fight(`${this.who(b, e.side)} casts <i>${SPELLS[e.spell].name}</i> on ${T}.`, 'cast');
+    else if (e.t === 'ram') this.fight(`${e.by === undefined ? 'The ram' : u(e.by)} ${e.left ? 'cracks' : 'breaks through'} the wall.`); else if (e.t === 'round') this.fight(`Round ${e.n}`, 'cut'); else if (e.t === 'defend') this.fight(`${T} defends.`, 'dim'); else if (e.t === 'wait') this.fight(`${T} waits.`, 'dim'); else if (e.t === 'skip') this.fight(`${T} is held fast.`, 'dim');
+    else if (e.t === 'end') this.fight(e.retreat ? `${this.who(b, 1 - e.winner)} retreats.` : `${this.who(b, e.winner)} wins the battle.`, 'cast');
+  }
+  /** the log comes to the front for a battle, and General returns after it */
+  arms(on) { if (on && this.tab === 'all') { this.lent = true; this.tab = 'war'; } else if (!on && this.lent) { this.lent = false; if (this.tab === 'war') this.tab = 'all'; } this.draw(); }
+  losses(mine, theirs) { const l = (a) => (a.length ? a.map((q) => `${q.n} ${UNITS[q.id].name}`).join(', ') : 'none'); this.fight(`You lost: ${l(mine)}. They lost: ${l(theirs)}.`, 'dim'); }
+
+  // ---- reading and writing
+  unread(t) { const me = this.S.seat, all = this.seen.all || 0; return this.chat.filter((m) => m.p !== me && (t === 'all' ? m.to === undefined && m.at > all : m.to !== undefined && m.p === t && m.at > Math.max(all, this.seen['w' + t] || 0))).length; }
+  mark() { if (!this.open || document.hidden || this.tab === 'war') return; const at = this.chat.at(-1)?.at || 0, k = this.tab === 'all' ? 'all' : 'w' + this.tab; if ((this.seen[k] || 0) >= at) return; this.seen[k] = at; try { localStorage['bvSeen:' + this.room] = JSON.stringify(this.seen); } catch { /* full or forbidden */ } }
+  line(m) {
+    const me = this.S.seat, to = m.to !== undefined, other = m.p === me ? m.to : m.p, tag = (p, n) => (p === me || !this.others().includes(p) ? `<b style="color:${ink(p)}">${esc(n)}</b>` : `<b style="color:${ink(p)}" data-do="whisp" data-v="${p}" data-hint="Whisper to ${esc(n)}">${esc(n)}</b>`);
+    return `<p class="${to ? 'psst' : ''}"><time>${hm(m.at)}</time> ${to ? (m.p === me ? `To ${tag(other, this.name(other))}:` : `${tag(m.p, m.name)} whispers:`) : `${tag(m.p, m.name)}:`} ${esc(m.t)}</p>`;
+  }
+  body() {
+    if (this.tab === 'war') return this.war.map(([h, c]) => `<p class="${c}">${h}</p>`).join('') || '<p class="dim">Your battles are written down here.</p>';
+    if (this.tab !== 'all') return this.chat.filter((m) => m.to !== undefined && (m.p === this.tab || m.to === this.tab)).map((m) => this.line(m)).join('') || `<p class="dim">Only you and ${esc(this.name(this.tab))} can read this tab.</p>`;
+    let day = 0; return [...this.news.map((n) => [n.at || 0, `<p class="sys">${esc(n.text)}</p>`, n.day]), ...this.own.map((n) => [n.at, `<p class="sys own">${esc(n.text)}</p>`]), ...this.chat.map((m) => [m.at, this.line(m)])].sort((a, b) => a[0] - b[0]).map(([, h, d]) => { const cut = d && d !== day ? `<p class="cut">Day ${d}</p>` : ''; if (d) day = d; return cut + h; }).join('') || '<p class="dim">Press Enter to talk. Type /w and a name to whisper.</p>';
+  }
+  draw() {
+    const box = $('#chat'), btn = $('#chatb'), { S } = this, on = !!S.lobby && S.seat !== undefined && !!S.room; if (!on) { box.classList.add('hidden'); btn.classList.add('hidden'); return; }
+    if (!S.fighting?.() && S.view) this.news = S.view.log; if (typeof this.tab === 'number' && !this.tabs.has(this.tab)) this.tab = 'all'; if (this.tab === 'war' && !S.view) this.tab = 'all'; this.mark();
+    const tabs = [['all', 'General'], ...[...this.tabs].sort().map((p) => [p, this.name(p)]), ...(S.view ? [['war', 'Combat']] : [])], n = (t) => { const c = t === 'war' || t === this.tab ? 0 : this.unread(t); return c ? `<em>${c}</em>` : ''; }, can = this.others().length;
+    const head = tabs.map(([k, t]) => `<button class="${k === this.tab ? 'on' : ''} ${typeof k === 'number' ? 'pm' : ''}" data-do="ctab" data-v="${k}">${esc(t)}${n(k)}</button>`).join('') + (can ? '<button class="mk" data-do="whisp" data-hint="Whisper to someone" aria-label="Whisper to someone">+</button>' : '') + '<span class="grow"></span><button class="mk" data-do="chat" data-hint="Hide the chat" aria-label="Hide the chat">–</button>';
+    const total = this.unread('all') + [...this.tabs].reduce((q, p) => q + this.unread(p), 0); btn.innerHTML = `Chat${total ? `<em>${total}</em>` : ''}`; btn.classList.toggle('new', total > 0);
+    const html = this.body(), log = $('#clog'), key = this.tab + html, end = this.drawnTab !== this.tab || log.scrollHeight - log.scrollTop - log.clientHeight < 40; if (this.head !== head) { this.head = head; $('#ctabs').innerHTML = head; } if (this.drawn !== key) { this.drawn = key; this.drawnTab = this.tab; log.innerHTML = html; } const inp = $('#ct'); inp.placeholder = typeof this.tab === 'number' ? `Whisper to ${this.name(this.tab)}` : 'Say to everyone'; box.classList.toggle('psst', typeof this.tab === 'number'); this.place(); if (end) log.scrollTop = log.scrollHeight;
+  }
+  /** the box sits just above whatever bar is at the bottom of the screen */
+  place() {
+    const box = $('#chat'), btn = $('#chatb'), { S } = this, bars = S.fighting?.() ? ['#bqueue', '#bfoot'] : S.inTown?.() ? ['#tfoot', ...($('#tpanel').getBoundingClientRect().left < 100 ? ['#tpanel'] : [])] : ['#foot'], hide = !S.lobby || !S.room || !!S.book && S.fighting?.(); let y = innerHeight; if (S.view) for (const q of bars) { const r = $(q).getBoundingClientRect(); if (r.height && r.top > innerHeight / 3) y = Math.min(y, r.top); }
+    const b = Math.round(innerHeight - y + 12); box.style.bottom = small() ? '' : b + 'px'; btn.style.bottom = b + 'px'; box.classList.toggle('hidden', hide || !this.open); btn.classList.toggle('hidden', hide || this.open); box.classList.toggle('war', !!S.fighting?.()); for (const e of [box, btn]) e.classList.toggle('lob', !S.view); this.pad = this.open && !small() && !hide ? box.offsetWidth + 24 : 0;
+  }
+  toggle(on = !this.open) { this.open = on; if (!small()) localStorage.bvChat = on ? '1' : '0'; this.draw(); const l = $('#clog'); l.scrollTop = l.scrollHeight; }
+  pick(t) { this.lent = false; this.tab = t === 'all' || t === 'war' ? t : +t; this.draw(); }
+  focus() { if (!this.open) this.toggle(true); $('#ct').focus(); }
+  /** opens the tab for whispering with one person; without a name it offers a choice */
+  whisper(p) { const l = this.others(); if (p === undefined && l.length > 1) { this.tab = 'all'; this.draw(); $('#clog').insertAdjacentHTML('beforeend', `<p class="ask">Whisper to ${l.map((i) => `<button data-do="whisp" data-v="${i}" style="color:${ink(i)}">${esc(this.name(i))}</button>`).join(' ')}</p>`); $('#clog').scrollTop = 1e6; this.drawn = ''; return; } p = p === undefined ? l[0] : +p; if (!l.includes(p)) return; this.tabs.add(p); this.tab = p; if (!this.open) this.open = true; this.draw(); $('#ct').focus(); }
+  /** sends what was typed: plain text goes to the open tab; /w name, /r and /g work everywhere */
+  async submit() {
+    const i = $('#ct'); let t = i.value.trim(), to = typeof this.tab === 'number' ? this.tab : undefined; if (!t) return i.blur(); const m = t.match(/^\/(\w+)\s*(.*)$/s);
+    if (m) {
+      const c = m[1].toLowerCase(), rest = m[2]; if (['w', 'whisper', 't', 'tell'].includes(c)) { const low = rest.toLowerCase(), l = this.others(), full = l.filter((p) => low === this.name(p).toLowerCase() || low.startsWith(this.name(p).toLowerCase() + ' ')).sort((a, b) => this.name(b).length - this.name(a).length)[0], first = low.split(/\s/)[0], part = first ? l.filter((p) => this.name(p).toLowerCase().startsWith(first)) : []; to = full ?? (part.length === 1 ? part[0] : undefined); if (to === undefined) return this.hint(l.length ? `Whisper to whom? ${l.map((p) => this.name(p)).join(', ')}` : 'There is nobody to whisper to', true); t = rest.slice(full !== undefined ? this.name(to).length : first.length).trim(); }
+      else if (['r', 'reply'].includes(c)) { const l = this.chat.filter((q) => q.to === this.S.seat).at(-1); if (!l) return this.hint('Nobody has whispered to you yet', true); to = l.p; t = rest.trim(); } else if (['g', 's', 'say', 'all', 'general'].includes(c)) { to = undefined; t = rest.trim(); if (this.tab !== 'all') this.tab = 'all'; } else return this.hint('You can use /w name, /r to reply, and /g for everyone', true);
+      if (to !== undefined) { this.tabs.add(to); if (this.tab !== 'all') this.tab = to; } if (!t) { if (to !== undefined) this.tab = to; i.value = ''; return this.draw(); }
+    } else if (this.tab === 'war') this.tab = 'all';
+    const kept = i.value; i.value = ''; i.blur(); if (!(await this.send(to === undefined ? { text: t } : { text: t, to })) && !i.value) i.value = kept;
+  }
+}

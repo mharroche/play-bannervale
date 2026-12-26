@@ -1,0 +1,56 @@
+// Economy, buildings, skills, artifacts.
+export const RES = ['gold', 'wood', 'stone', 'aether'];
+// Comeback rules: a side that trails in Crown Points musters more creatures each week.
+export const TUNE = { wounded: 0.3, rallyPer: 0, rallyCap: 0, stoneMax: 1, target2: 30, target4: 45 };
+export const stoneWorth = (day) => Math.max(0, Math.min(TUNE.stoneMax, Math.floor((day - 1) / 7))); // Crown Points per stone per day
+export const HERO_CAP = 3, LEVEL_CAP = 12, WEEK = 7, SLOTS = 6;
+export const GROWTH_SHARE = [1, 0.6, 0.45, 0.35, 0.3]; // each further town adds less
+export const BUILDINGS = {
+  hall1: { name: 'Moot House', cost: {}, text: '600 gold a day.' },
+  hall2: { name: 'Council Hall', need: ['hall1'], cost: { gold: 2200, wood: 4, stone: 4 }, text: '1000 gold a day.' },
+  hall3: { name: 'High Seat', need: ['hall2', 'walls1'], cost: { gold: 4500, wood: 8, stone: 8 }, text: '1500 gold a day.' },
+  walls1: { name: 'Palisade', cost: { gold: 1200, wood: 6, stone: 4 }, text: 'Attackers must break through. A tower shoots them every round.' },
+  walls2: { name: 'Stone Walls', need: ['walls1'], cost: { gold: 2200, stone: 10 }, text: 'Stronger walls, and the tower hits harder.' },
+  walls3: { name: 'Great Bastion', need: ['walls2'], cost: { gold: 4000, stone: 14, aether: 2 }, text: 'The strongest walls and tower.' },
+  spire1: { name: 'Spell Spire', cost: { gold: 1200, wood: 3, stone: 3, aether: 1 }, text: 'Teaches 3 first-circle spells.' },
+  spire2: { name: 'Tall Spire', need: ['spire1'], cost: { gold: 1800, wood: 3, stone: 3, aether: 3 }, text: 'Teaches 2 second-circle spells.' },
+  spire3: { name: 'Crowned Spire', need: ['spire2'], cost: { gold: 2800, wood: 4, stone: 4, aether: 5 }, text: 'Teaches 1 third-circle spell.' },
+  market: { name: 'Market', cost: { gold: 500, wood: 4 }, text: 'Trade resources.' },
+  muster: { name: 'Muster Field', need: ['d3'], cost: { gold: 2500, wood: 6, stone: 6 }, text: '+20% creature growth in this town.' },
+};
+const D = [0, [300, 2, 0, 0], [700, 4, 0, 0], [1100, 3, 4, 0], [1800, 5, 5, 1], [2800, 5, 6, 3], [5000, 8, 8, 6]];
+for (let t = 1; t <= 6; t++) {
+  const [gold, wood, stone, aether] = D[t], c = (k) => Object.fromEntries(Object.entries({ gold: Math.round(gold * k / 10) * 10, wood: Math.ceil(wood * k), stone: Math.ceil(stone * k), aether: Math.ceil(aether * k) }).filter(([, v]) => v));
+  BUILDINGS['d' + t] = { name: `Dwelling ${t}`, tier: t, need: t > 1 ? ['d' + (t > 3 ? t - 1 : 1)] : [], cost: c(1), text: `Recruit tier ${t} creatures.` };
+  BUILDINGS['u' + t] = { name: `Dwelling ${t} upgrade`, tier: t, need: ['d' + t], cost: { ...c(0.7), aether: Math.max(1, t - 2) }, text: `Recruit and upgrade to the better tier ${t} creature.` };
+}
+export const HALL_GOLD = { hall1: 600, hall2: 1000, hall3: 1500 };
+export const MINE = { gold: 500, wood: 2, stone: 2, aether: 1 };
+export const SKILLS = {
+  drill: { name: 'Drill', text: '+2 attack per rank.', atk: 2 }, bulwark: { name: 'Bulwark', text: '+2 defence per rank.', def: 2 },
+  lore: { name: 'Lore', text: '+2 power per rank.', power: 2 }, clarity: { name: 'Clarity', text: '+3 Focus per battle per rank.', focus: 3 },
+  wayfaring: { name: 'Wayfaring', text: '+10% daily movement per rank.' }, stewardship: { name: 'Stewardship', text: '+200 gold a day per rank.' },
+  mercy: { name: 'Field Surgery', text: 'After a win, 7% of your losses per rank return.' }, learning: { name: 'Quick Study', text: '+15% experience per rank.' },
+};
+/** where a hero wears things: [slot, name]; a second charm fits in charm2 */
+export const GEAR = [['helm', 'Head'], ['arm', 'Weapon'], ['garb', 'Armour'], ['shield', 'Shield'], ['boots', 'Boots'], ['charm', 'Charm'], ['charm2', 'Charm']];
+export const ARTIFACTS = {
+  wardcap: { name: "Warden's Cap", slot: 'helm', tier: 1, def: 1 }, owlhood: { name: 'Owl Hood', slot: 'helm', tier: 1, power: 1 },
+  lionhelm: { name: 'Lion Helm', slot: 'helm', tier: 2, atk: 2, def: 1 }, antler: { name: 'Antler Crown', slot: 'helm', tier: 2, def: 1, power: 1, focus: 2 },
+  buckler: { name: 'Oak Buckler', slot: 'shield', tier: 1, def: 1 }, mirror: { name: 'Mirror Shield', slot: 'shield', tier: 2, def: 2, focus: 2 }, gatewarden: { name: 'Gatewarden', slot: 'shield', tier: 2, def: 3 },
+  roadboots: { name: 'Roadworn Boots', slot: 'boots', tier: 1, move: 120 }, mossboots: { name: 'Moss Slippers', slot: 'boots', tier: 1, move: 60, focus: 1 }, stagboots: { name: 'Stagleap Boots', slot: 'boots', tier: 2, move: 200, def: 1 },
+  briar: { name: 'Briar Spear', slot: 'arm', tier: 1, atk: 1 }, toller: { name: "Toller's Mace", slot: 'arm', tier: 1, atk: 1, def: 1 },
+  sunder: { name: 'Sunder-Oar', slot: 'arm', tier: 2, atk: 3 }, noonblade: { name: 'Noonblade', slot: 'arm', tier: 2, atk: 2, power: 1 },
+  quilt: { name: 'Quilted Oath', slot: 'garb', tier: 1, def: 1 }, eelcoat: { name: 'Eelskin Coat', slot: 'garb', tier: 1, def: 1, move: 100 },
+  slate: { name: 'Slate Mantle', slot: 'garb', tier: 2, def: 3 }, starling: { name: 'Starling Cloak', slot: 'garb', tier: 2, def: 1, focus: 4 },
+  whistle: { name: 'Bone Whistle', slot: 'charm', tier: 1, focus: 2 }, pebble: { name: 'Warm Pebble', slot: 'charm', tier: 1, power: 1 },
+  almanac: { name: "Drover's Almanac", slot: 'charm', tier: 1, move: 150 }, purse: { name: 'Honest Purse', slot: 'charm', tier: 1, gold: 200 },
+  // held by the great beasts of the lairs
+  dragonfang: { name: 'Dragonfang', slot: 'arm', tier: 3, atk: 4, power: 2 }, threeface: { name: 'Three-Faced Helm', slot: 'helm', tier: 3, atk: 2, def: 2, power: 1 }, mammothcoat: { name: 'Mammoth Coat', slot: 'garb', tier: 3, def: 5 },
+  soulcage: { name: 'Soul Cage', slot: 'charm', tier: 3, power: 3, focus: 5 }, millstone: { name: "Giant's Millstone", slot: 'shield', tier: 3, atk: 1, def: 4 },
+  prismeye: { name: 'Prism Eye', slot: 'charm', tier: 2, power: 2, focus: 2 }, crownseed: { name: 'Crown Seed', slot: 'charm', tier: 2, atk: 1, def: 1, power: 1, focus: 1 },
+};
+/** what lies in each lair */
+export const LAIRS = { chimera: { name: 'Chimera Ridge', art: 'threeface', gold: 1500 }, hillgiant: { name: "Giant's Hearth", art: 'millstone', gold: 2000 }, mammoth: { name: 'Mammoth Graves', art: 'mammothcoat', gold: 2000 }, lichlord: { name: 'Sunken Crypt', art: 'soulcage', gold: 2500 }, ancientdragon: { name: "Dragon's Hoard", art: 'dragonfang', gold: 5000 } };
+export const xpFor = (lvl) => Math.round(260 * Math.pow(lvl - 1, 1.75)); // total needed to BE this level
+export const NAMES = ['Oda Fenwright', 'Brannoc Vale', 'Isolde Marl', 'Teodric Ash', 'Wren Hollowell', 'Kasimir Dun', 'Maren Tallow', 'Osric Quill', 'Sefa Brightwater', 'Hale Undercroft', 'Yrsa Copperlane', 'Dov Merriweather', 'Linnet Gray', 'Ansel Thorne', 'Petra Lowmoor', 'Corin Eastmark', 'Juna Sparrow', 'Rook Aldermere', 'Tamsin Reed', 'Emeric Stone', 'Aldis Kestrel', 'Bryn Harrow', 'Caspian Reeve', 'Della Marsh', 'Edric Foxglove', 'Fenna Stoat', 'Garrick Holt', 'Hesper Lynd', 'Ivo Blackmere', 'Jorun Pike', 'Keir Stanmoor', 'Lisbet Crane', 'Mungo Farrow', 'Nesta Vane', 'Orrin Tull', 'Peony Garth'];

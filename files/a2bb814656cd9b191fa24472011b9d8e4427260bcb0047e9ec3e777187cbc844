@@ -1,0 +1,78 @@
+// Music and calls are recordings made by tools/music.js (our own tunes, played with public-domain instrument samples). The small noises of battle and buttons are made here.
+/** volumes from 0 to 100; 0 is off */
+const KEY = { sfx: 'bvSfxVol', music: 'bvMusicVol' }, first = (k, old) => { const v = parseInt(localStorage[KEY[k]] ?? (localStorage[old] === '0' ? 0 : 100), 10); return v >= 0 && v <= 100 ? v : 100; };
+export const vol = { sfx: first('sfx', 'bvSfx'), music: first('music', 'bvMusic') }; const on = { get sfx() { return vol.sfx > 0; }, get music() { return vol.music > 0; } }, loud = (k) => (vol[k] / 100) ** 2;
+let ac = null, bus = null, out, wet, noiseBuf, index = null;
+function ctx() {
+  if (ac) { if (ac.state === 'suspended' && !document.hidden) ac.resume(); return ac; }
+  ac = new AudioContext(); out = ac.createDynamicsCompressor(); out.threshold.value = -14; out.ratio.value = 4; const soft = ac.createBiquadFilter(); soft.type = 'lowpass'; soft.frequency.value = 7000; soft.Q.value = 0.4; bus = {}; for (const k of ['sfx', 'music']) { bus[k] = ac.createGain(); bus[k].gain.value = loud(k); bus[k].connect(ac.destination); } out.connect(soft).connect(bus.sfx);
+  noiseBuf = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const n = Math.floor(ac.sampleRate * 1.8), ir = ac.createBuffer(2, n, ac.sampleRate); for (let c = 0; c < 2; c++) { const a = ir.getChannelData(c); let y = 0; for (let i = 0; i < n; i++) { const k = i / n; y += (0.45 - 0.38 * k) * ((Math.random() * 2 - 1) - y); a[i] = y * (1 - k) ** 3.2; } }
+  const hall = ac.createConvolver(); hall.buffer = ir; wet = ac.createGain(); wet.gain.value = 0.5; wet.connect(hall).connect(out); return ac;
+}
+// ---- recordings
+const lib = new Map();
+/** fetches and unpacks one recording; keeps the calls, but only the last three pieces of music, since each needs about 40 MB unpacked */
+function rec(n) { let e = lib.get(n); if (!e) { e = fetch(`/music/${n}.mp3`).then((r) => { if (!r.ok) throw new Error(n); return r.arrayBuffer(); }).then((b) => ctx().decodeAudioData(b)); e.catch(() => setTimeout(() => lib.delete(n), 8000)); } lib.delete(n); lib.set(n, e); const big = [...lib.keys()].filter((k) => !k.startsWith('s_')); if (big.length > 3) lib.delete(big[0]); return e; }
+const list = fetch('/music/index.json').then((r) => r.json()).then((j) => { index = j; }).catch(() => { index = {}; });
+// ---- the music: one piece per place; on the map two pieces take turns, with quiet between them
+const LEVEL = 0.85, FADE = 0.9, WHERE = { map: ['map', 'road'] }, spot = new Map(); let cur = null, wanted = 'title', timer = null, coming = null, turn = 0;
+function drop(slow = FADE) { if (!cur) return; const { g, src, name, t0, at, len } = cur, now = ac.currentTime; const p = now - t0 + at; spot.set(name, p > 4 && p < len - 12 ? p : 0); g.gain.cancelScheduledValues(now); g.gain.setTargetAtTime(0, now, slow / 3); try { src.stop(now + slow * 2); } catch { /* it had already ended */ } cur = null; }
+function begin(name, buf, at = 0, when = 0) { const src = ac.createBufferSource(), g = ac.createGain(), t0 = Math.max(ac.currentTime + 0.05, when); src.buffer = buf; src.connect(g).connect(bus.music); g.gain.setValueAtTime(at || !when ? 0.0001 : LEVEL, t0); if (at || !when) g.gain.linearRampToValueAtTime(LEVEL, t0 + (at ? 2.2 : 0.25)); src.start(t0, at); return { src, g, t0, at, name, buf, scene: wanted, len: index[name]?.len || buf.duration, gap: index[name]?.gap || 0 }; }
+function play() {
+  if (!on.music || !ac || ac.state !== 'running' || document.hidden || !index) return; const pool = WHERE[wanted] || [wanted];
+  if (cur && !pool.includes(cur.name)) drop();
+  if (!cur) { const name = pool[turn % pool.length]; if (coming === name) return; coming = name; rec(name).then((b) => { coming = null; if (!on.music || cur || !(WHERE[wanted] || [wanted]).includes(name)) return; cur = begin(name, b, spot.get(name) || 0); spot.delete(name); }).catch(() => { coming = null; }); return; }
+  const end = cur.t0 - cur.at + cur.len; if (ac.currentTime < end - 1.2) return; // the last notes ring on under the next start
+  if (pool.length > 1 && !cur.next) { turn++; cur.next = pool[turn % pool.length]; rec(cur.next); } if (cur.gap > 2 && ac.currentTime < end + cur.gap - 1.2) return; const last = cur, n = last.next || last.name; if (n === last.name) cur = begin(n, last.buf, 0, end + last.gap); else { cur = null; }
+}
+/** which music fits the screen being shown */
+export const scene = (k) => { if (k && (!index || index[k])) wanted = k; };
+export function volume(k, v) { vol[k] = Math.max(0, Math.min(100, Math.round(+v) || 0)); localStorage[KEY[k]] = vol[k]; tune(); if (bus) bus[k].gain.setTargetAtTime(loud(k), ac.currentTime, 0.04); if (k === 'music' && !on.music && cur) drop(0.4); }
+export function tune() { if (!on.music && !on.sfx) return; try { ctx(); } catch { return; } if (!timer) { timer = setInterval(() => { try { play(); } catch (e) { console.error('music', e); clearInterval(timer); } }, 250); list.then(() => { for (const n of ['s_day', 's_level', 's_capture']) rec(n); }); } }
+document.addEventListener('visibilitychange', () => { if (!ac) return; if (document.hidden) ac.suspend(); else ac.resume(); });
+// ---- small noises
+function lane(v, pan = 0, echo = 0.25) { const g = ac.createGain(), p = ac.createStereoPanner(), e = ac.createGain(); g.gain.value = v; p.pan.value = pan; e.gain.value = echo; g.connect(p).connect(out); p.connect(e).connect(wet); return g; }
+const env = (g, t, a, peak, d, end = 0.0006) => { g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(peak, t + a); g.gain.exponentialRampToValueAtTime(end, t + a + d); };
+function osc(f, t, d, type, to, slide = 0) { const o = ac.createOscillator(); o.type = type; o.frequency.setValueAtTime(f, t); if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(25, f + slide), t + d); o.connect(to); o.start(t); o.stop(t + d + 0.05); }
+function hiss(t, d, v, type, f0, f1, q, to) { const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain(); s.buffer = noiseBuf; s.loop = true; f.type = type; f.Q.value = q; f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(Math.max(40, f1), t + d); env(g, t, 0.004, v, d); s.connect(f).connect(g).connect(to); s.start(t, Math.random()); s.stop(t + d + 0.1); }
+const strings = new Map();
+/** a plucked gut string */
+function pluck(f, at, v, echo = 0.25) { let b = strings.get(f); if (!b) { const sr = ac.sampleRate, len = Math.floor(sr * 1.2), N = Math.max(2, Math.round(sr / f)); b = ac.createBuffer(1, len, sr); const a = b.getChannelData(0), r = new Float32Array(N); let y = 0; for (let i = 0; i < N; i++) { y += 0.22 * ((Math.random() * 2 - 1) - y); r[i] = y; } for (let i = 0, j = 0; i < len; i++) { const n = (j + 1) % N; a[i] = r[j]; r[j] = 0.4975 * (r[j] + r[n]); j = n; } let m = 0; for (const x of a) m = Math.max(m, Math.abs(x)); for (let i = 0; i < len; i++) a[i] *= (1 - i / len) / m; strings.set(f, b); } const s = ac.createBufferSource(), g = ac.createGain(); s.buffer = b; g.gain.value = v; s.connect(g).connect(lane(1, 0, echo)); s.start(ac.currentTime + at); }
+const air = (at, d, v, type, a, b, q = 0.8, echo = 0.15) => hiss(ac.currentTime + at, d, v, type, a, b, q, lane(1, 0, echo)), bend = (f, at, d, v, type, slide) => { const g = ac.createGain(), t = ac.currentTime + at; env(g, t, 0.006, v, d); g.connect(lane(1, 0, 0.25)); osc(f, t, d, type, g, slide); };
+/** struck metal: several clashing partials, kept below the range that hurts */
+const metal = (at, v, base = 1, long = 1) => { const t = ac.currentTime + at, to = lane(1, 0, 0.3), b = base * (0.9 + Math.random() * 0.25); for (const [f, a, d] of [[610, 0.2, 0.3], [1130, 0.2, 0.34], [1870, 0.12, 0.22], [2720, 0.06, 0.12]]) { const g = ac.createGain(); env(g, t, 0.002, v * a, d * long); g.connect(to); osc(f * b, t, d * long, 'sine', g); } }, knock = (at, v, f = 1) => { bend(170 * f, at, 0.07, v, 'sine', -80); air(at, 0.035, v * 0.7, 'bandpass', 900 * f, 500 * f, 1); };
+/** a recorded call, with an optional delay */
+const call = (n, v = 0.8, at = 0) => { const t = ac.currentTime + at; rec('s_' + n).then((b) => { if (ac.currentTime - t > 0.7) return; const s = ac.createBufferSource(), g = ac.createGain(); s.buffer = b; g.gain.value = v; s.connect(g).connect(bus.sfx); s.start(Math.max(t, ac.currentTime)); }).catch(() => { /* silence */ }); };
+/** one beat of a trotting horse: two hooves that fall almost together, on turf, leaves, stones, mud or a road; loud from 0 to 1, pan from left -1 to right 1 */
+function hoof(land = 0, loud = 1, pan = 0) {
+  const to = lane(loud, Math.max(-0.8, Math.min(0.8, pan)), 0.12), t = ac.currentTime;
+  for (const at of [0, 0.022 + Math.random() * 0.02]) { const s = t + at, k = 0.88 + Math.random() * 0.24, v = at ? 0.7 : 1, g = ac.createGain(); env(g, s, 0.003, 0.17 * v, 0.075); g.connect(to); osc((land === 6 || land === 2 ? 150 : 112) * k, s, 0.075, 'sine', g, -55);
+    if (land === 6 || land === 2) { hiss(s, 0.028, 0.15 * v, 'bandpass', 1500 * k, 1000 * k, 2.2, to); hiss(s + 0.01, 0.05, 0.05 * v, 'lowpass', 2400, 600, 0.7, to); } else if (land === 3) { hiss(s, 0.11, 0.17 * v, 'bandpass', 380 * k, 900 * k, 1.8, to); } else hiss(s, land === 1 ? 0.09 : 0.055, 0.12 * v, land === 1 ? 'bandpass' : 'lowpass', (land === 1 ? 1500 : 620) * k, (land === 1 ? 700 : 200) * k, 0.8, to); }
+  if (Math.random() < 0.4) { const g = ac.createGain(); env(g, t + 0.03, 0.002, 0.011, 0.12); g.connect(to); osc(2300 + Math.random() * 500, t + 0.03, 0.12, 'sine', g); } // tack
+}
+export const trot = (land, loud, pan) => { if (on.sfx && ac?.state === 'running' && !document.hidden) try { hoof(land, loud, pan); } catch { /* no audio */ } };
+// ---- the air of a place: quiet beds of wind, water and fire that fade into each other, and now and then a bird, a frog or a distant hammer
+const beds = {}, BED = { wind: ['bandpass', 380, 0.5, 0.075, 0.09, 150], water: ['lowpass', 520, 0.3, 0.085, 0.16, 190], fire: ['lowpass', 260, 0.4, 0.10, 0.7, 60], deep: ['lowpass', 120, 0.8, 0.16, 0.05, 25] };
+function bed(k) { if (beds[k]) return beds[k]; const [type, f0, q, , rate, swing] = BED[k], s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain(), w = ac.createGain(), o = ac.createOscillator(), a = ac.createGain(), b = ac.createGain(); s.buffer = noiseBuf; s.loop = true; f.type = type; f.frequency.value = f0; f.Q.value = q; g.gain.value = 0; w.gain.value = 0.75; o.frequency.value = rate; a.gain.value = swing; b.gain.value = 0.25; o.connect(a).connect(f.frequency); o.connect(b).connect(w.gain); s.connect(f).connect(w).connect(g).connect(bus.sfx); s.start(0, Math.random()); o.start(); return (beds[k] = g); }
+const rnd = (a, b) => a + Math.random() * (b - a), tone = (f, to, at, d, v, lane_) => { const g = ac.createGain(), t = ac.currentTime + at; env(g, t, d * 0.3, v, d * 0.7); g.connect(lane_); osc(f, t, d, 'sine', g, to - f); };
+const CALLS = { // how likely each is in a second, and its sound
+  birds: [0.16, () => { const l = lane(1, rnd(-0.7, 0.7), 0.7), f = rnd(1500, 2300), n = 2 + Math.floor(rnd(0, 4)), up = rnd(-260, 380), v = rnd(0.008, 0.02); let t = 0; for (let i = 0; i < n; i++) { tone(f * rnd(0.94, 1.06), f + up, t, rnd(0.07, 0.13), v, l); t += rnd(0.12, 0.2); } }],
+  frogs: [0.14, () => { const l = lane(1, rnd(-0.7, 0.7), 0.4), f = rnd(420, 620); for (let i = 0; i < 5; i++) hiss(ac.currentTime + i * 0.045, 0.035, 0.06, 'bandpass', f, f * 1.15, 9, l); }],
+  owl: [0.05, () => { const l = lane(1, rnd(-0.6, 0.6), 1), f = rnd(300, 350); tone(f, f * 0.96, 0, 0.28, 0.035, l); tone(f, f * 0.94, 0.42, 0.55, 0.045, l); }],
+  drip: [0.3, () => { const f = rnd(620, 980); tone(f, f * 1.5, 0, 0.07, 0.035, lane(1, rnd(-0.7, 0.7), 1)); }],
+  crackle: [1.4, () => { const l = lane(1, rnd(-0.5, 0.5), 0.1); for (let i = 0; i < 3; i++) hiss(ac.currentTime + rnd(0, 0.3), 0.012, rnd(0.02, 0.07), 'bandpass', rnd(900, 1900), 700, 1.5, l); }],
+  hammer: [0.16, () => { for (let i = 0; i < 3; i++) metal(i * 0.42, 0.05, 0.8, 1.3); }],
+  bell: [0.022, () => { const l = lane(1, rnd(-0.4, 0.4), 1), t = ac.currentTime; for (const [f, v, d] of [[196, 0.05, 2.6], [392, 0.03, 2], [470, 0.018, 1.4], [588, 0.014, 1.1]]) { const g = ac.createGain(); env(g, t, 0.006, v, d); g.connect(l); osc(f, t, d, 'sine', g); } }] };
+let aired = 0;
+/** mix = how much of each bed and call belongs to the place on the screen, from 0 to 1; to be called again and again */
+export function airs(mix) { if (!ac || ac.state !== 'running') return; const now = ac.currentTime, gap = Math.min(1, now - aired); aired = now; for (const k in BED) { const v = (mix[k] || 0) * BED[k][3]; if (v || beds[k]) bed(k).gain.setTargetAtTime(v, now, 0.9); } if (on.sfx) for (const k in CALLS) if (mix[k] && Math.random() < CALLS[k][0] * mix[k] * gap) CALLS[k][1](); }
+const FX = {
+  close: () => { air(0, 0.2, 0.06, 'bandpass', 1300, 500, 0.9); knock(0.05, 0.16, 0.75); }, gate: () => { air(0, 0.34, 0.09, 'bandpass', 420, 900, 1.2, 0.4); knock(0.03, 0.22, 0.55); knock(0.2, 0.16, 0.7); }, chest: () => { knock(0, 0.24, 0.8); air(0.05, 0.2, 0.09, 'bandpass', 500, 1100, 2); [0.2, 0.27, 0.35].forEach((t) => metal(t, 0.1, 1.2 + Math.random() * 0.3, 0.8)); }, halt: () => { hoof(0, 0.6); setTimeout(() => trot(0, 0.4), 150); }, paper: () => { air(0, 0.13, 0.08, 'bandpass', 1500, 2600, 0.8); air(0.08, 0.1, 0.05, 'bandpass', 2300, 1200, 0.8); },
+  step: () => { air(0, 0.07, 0.09, 'lowpass', 600, 180); bend(95, 0, 0.06, 0.07, 'sine', -40); }, click: () => knock(0, 0.16, 1.2), hover: () => pluck(294, 0, 0.07), open: () => { air(0, 0.24, 0.07, 'bandpass', 600, 1500, 0.9); pluck(196, 0.04, 0.12); pluck(294, 0.1, 0.1); }, stamp: () => { knock(0.12, 0.34, 0.7); air(0.1, 0.09, 0.12, 'lowpass', 500, 160); },
+  melee: () => { air(0, 0.11, 0.2, 'bandpass', 700, 2000, 1); metal(0.02, 0.55); bend(150, 0.03, 0.18, 0.24, 'sine', -90); air(0.03, 0.12, 0.2, 'lowpass', 1100, 250); }, shot: () => { bend(180, 0, 0.1, 0.12, 'triangle', -80); air(0.02, 0.22, 0.12, 'bandpass', 2200, 900, 1.2); }, fall: () => { bend(120, 0, 0.35, 0.2, 'sine', -70); air(0.05, 0.3, 0.16, 'lowpass', 500, 120); },
+  spell: () => { call('spell', 0.6); air(0, 0.7, 0.05, 'bandpass', 500, 2400, 1.4, 0.6); }, fire: () => { air(0, 0.7, 0.3, 'lowpass', 1300, 180, 0.6, 0.35); air(0.02, 0.4, 0.09, 'bandpass', 400, 1400, 1); bend(95, 0, 0.6, 0.22, 'sine', -50); }, heal: () => call('heal', 0.6),
+  crash: () => { bend(85, 0, 0.7, 0.32, 'sine', -50); air(0, 0.8, 0.34, 'lowpass', 1200, 110, 0.6, 0.35); [0.08, 0.19, 0.31, 0.46].forEach((t) => air(t, 0.09, 0.14, 'lowpass', 900, 300)); }, horn: () => call('horn', 0.9), coin: () => [0, 0.06, 0.13].forEach((t) => metal(t, 0.11, 1.25 + Math.random() * 0.3, 0.8)), day: () => call('day', 0.75), recruit: () => call('recruit', 0.85), capture: () => call('capture', 0.85),
+  build: () => { [0, 0.2, 0.38, 0.62, 0.8].forEach((t, i) => { knock(t, 0.3, 0.9 + (i % 2) * 0.25); if (i % 2) metal(t, 0.14, 0.9, 0.5); }); bend(95, 1.0, 0.6, 0.28, 'sine', -50); air(1.0, 0.5, 0.2, 'lowpass', 700, 120); call('built', 0.85, 1.05); }, level: () => call('level', 0.8), win: () => call('win', 0.95), lose: () => call('lose', 0.95),
+};
+export const sfx = (k) => { if (on.sfx && navigator.userActivation?.hasBeenActive !== false && !document.hidden) try { ctx(); FX[k]?.(); } catch { /* no audio */ } };

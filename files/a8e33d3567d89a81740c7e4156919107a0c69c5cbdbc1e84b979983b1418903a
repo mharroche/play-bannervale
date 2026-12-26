@@ -1,0 +1,52 @@
+// The matchmaker: a list of open games, and a pass-through between friends when their computers cannot reach each other. It keeps nothing on disk and knows no
+// rules of the game; every match runs on its host's own computer. It only has to be awake while somebody looks for a game or plays through it.
+//   GET  /games                 the open games
+//   WS   /host                  a host keeps this open; first message {hello, key, name, room, seats, taken, pass, ver}, later {info: {...}} and answers
+//   *    /g/CODE/api/room/...   a player's request, handed to that host. The game's password goes in the header x-game-pass.
+import http from 'node:http'; import { timingSafeEqual, createHash } from 'node:crypto'; import { accept } from './ws.js';
+const ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789', LIMIT = { games: 200, open: 60, body: 8192, perHost: 3 };
+const given = (q) => { try { return decodeURIComponent(q.headers['x-game-pass'] || ''); } catch { return ''; } }, text = (s, n, d = '') => (typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, n) : '') || d, num = (v, a, b) => (Number.isInteger(v) ? Math.max(a, Math.min(b, v)) : a), hash = (s) => createHash('sha256').update(String(s)).digest(), same = (a, b) => timingSafeEqual(hash(a), hash(b));
+/** the code friends type comes from the host's secret key, so a game keeps its code when the lobby has slept or restarted */
+export const codeOf = (key) => [...hash('bannervale:' + key).subarray(0, 6)].map((b) => ABC[b % ABC.length]).join('');
+export function lobby({ log = () => {}, grace = 60000 } = {}) {
+  const games = new Map(), hits = new Map(), wrong = new Map(), tick = setInterval(() => { hits.clear(); }, 10000), slow = setInterval(() => wrong.clear(), 600000); tick.unref(); slow.unref();
+  const who = (q) => String(q.headers['fly-client-ip'] || q.socket.remoteAddress || ''), many = (q, n = 400) => { const a = who(q), k = (hits.get(a) || 0) + 1; hits.set(a, k); return k > n; };
+  const shown = (g) => ({ code: g.code, name: g.name, by: g.by, seats: g.seats, taken: g.taken, started: g.started, locked: !!g.pass, ver: g.ver, up: !!g.ws });
+  const info = (g, m) => { g.name = text(m.name, 40, g.name || 'A match'); g.by = text(m.by, 20, g.by || 'Host'); g.seats = num(m.seats ?? g.seats, 2, 6); g.taken = num(m.taken ?? g.taken, 0, 6); g.started = !!(m.started ?? g.started); if (/^[a-z0-9]{8}$/.test(m.room || '')) g.room = m.room; if (m.pass !== undefined) g.pass = text(m.pass, 60); if (m.hidden !== undefined) g.hidden = !!m.hidden; };
+  const drop = (g) => { for (const r of g.calls.values()) r.fail(502, 'The host has closed the game'); g.calls.clear(); games.delete(g.code); log('closed', g.code); };
+  function host(q, sock) {
+    if (many(q, 60)) return sock.destroy(); const ws = accept(q, sock); if (!ws) return; let g = null; const late = setTimeout(() => ws.close(1008, 'No greeting'), 10000); late.unref();
+    ws.on('message', (t) => {
+      let m; try { m = JSON.parse(t); } catch { return ws.close(1008, 'Bad message'); } if (!m || typeof m !== 'object') return ws.close(1008, 'Bad message');
+      if (!g) { // the greeting: a new game, or the same one again after the line dropped
+        clearTimeout(late); if (m.hello !== 1 || typeof m.key !== 'string' || !/^[\w-]{20,60}$/.test(m.key)) return ws.close(1008, 'Unknown version'); const code = codeOf(m.key), old = games.get(code), from = who(q);
+        if (old) { if (!same(old.key, m.key)) return ws.close(1008, 'Try again'); g = old; clearTimeout(g.gone); if (g.ws && g.ws !== ws) { const w = g.ws; g.ws = null; w.close(1000, 'Replaced'); } }
+        else { if (games.size >= LIMIT.games) return ws.close(1013, 'The lobby is full'); if ([...games.values()].filter((x) => x.from === from).length >= LIMIT.perHost) return ws.close(1008, 'You already host several games'); g = { code, key: m.key, from, calls: new Map(), n: 0, ver: text(m.ver, 20) }; games.set(code, g); log('opened', code); }
+        info(g, m); if (!g.room) { games.delete(g.code); return ws.close(1008, 'No room'); } g.ws = ws; return ws.send(JSON.stringify({ code: g.code }));
+      }
+      if (m.info) return info(g, m.info); const c = g.calls.get(m.id); if (!c) return;
+      if (m.status) c.head(m.status, m.type); if (typeof m.data === 'string') c.data(m.data); if (m.end) c.end();
+    });
+    ws.on('close', () => { clearTimeout(late); if (!g || g.ws !== ws) return; g.ws = null; for (const c of g.calls.values()) c.fail(502, 'The host lost the connection'); g.calls.clear(); g.gone = setTimeout(() => drop(g), grace); g.gone.unref(); });
+  }
+  async function pass(q, s, g, rest) {
+    const say = (c, e) => { if (!s.headersSent) { s.writeHead(c, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); s.end(JSON.stringify({ error: e })); } else s.destroy(); };
+    const a = who(q); if (g.pass && !same(g.pass, given(q))) { const n = (wrong.get(a) || 0) + 1; wrong.set(a, n); return say(n > 20 ? 429 : 401, n > 20 ? 'Too many tries. Wait ten minutes.' : 'That is not the right password'); }
+    const u = new URL(rest, 'http://x'), m = u.pathname.match(/^\/api\/room\/([a-z0-9]{8})\/(join|lobby|start|act|sub|chat|events|check)$/); if (!m || m[1] !== g.room) return say(404, 'No such match'); // nothing else on the host's computer can be reached
+    if (!['GET', 'POST'].includes(q.method)) return say(405, 'Use POST'); if (!g.ws) return say(503, 'The host is away for a moment'); if (g.calls.size >= LIMIT.open) return say(503, 'This game is busy');
+    let body = ''; if (q.method === 'POST') { try { for await (const d of q) { body += d; if (body.length > LIMIT.body) return say(413, 'Too large'); } } catch { return; } } if (!g.ws) return say(503, 'The host is away for a moment');
+    const id = ++g.n, stop = () => { if (g.calls.delete(id)) g.ws?.send(JSON.stringify({ id, stop: 1 })); }, wait = setTimeout(() => { stop(); say(504, 'The host did not answer'); }, 20000);
+    g.calls.set(id, { head: (c, type) => { clearTimeout(wait); if (!s.headersSent) s.writeHead(num(c, 200, 599), { 'Content-Type': /^text\/event-stream/.test(type || '') ? 'text/event-stream' : 'application/json', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' }); }, data: (t) => { if (!s.headersSent) return; if (s.writableLength > 8 << 20) { stop(); return s.destroy(); } s.write(t); }, end: () => { clearTimeout(wait); g.calls.delete(id); s.end(); }, fail: (c, e) => { clearTimeout(wait); say(c, e); } });
+    s.on('close', () => { clearTimeout(wait); stop(); }); g.ws.send(JSON.stringify({ id, method: q.method, path: u.pathname + u.search, body, who: createHash('sha256').update(a).digest('hex').slice(0, 12) })); // the host never learns a guest's address
+  }
+  const server = http.createServer((q, s) => {
+    const json = (c, o) => { s.writeHead(c, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); s.end(JSON.stringify(o)); };
+    if (many(q)) return json(429, { error: 'Slow down a little' }); const p = q.url.split('?')[0]; if (p === '/health') return json(200, { ok: true, games: games.size });
+    if (p === '/games') return json(200, { games: [...games.values()].filter((g) => g.ws && !g.hidden).map(shown) });
+    const m = q.url.match(/^\/g\/([A-Za-z0-9]{6})(\/.*)?$/), g = m && games.get(m[1].toUpperCase()); if (!m) return json(404, { error: 'Not found' }); if (!g) return json(404, { error: 'No game with this code is open' });
+    if ((!m[2] || m[2] === '/') && g.pass && q.headers['x-game-pass'] && !same(g.pass, given(q))) { const n = (wrong.get(who(q)) || 0) + 1; wrong.set(who(q), n); if (n > 20) return json(429, { error: 'Too many tries. Wait ten minutes.' }); }
+    if (!m[2] || m[2] === '/') return json(200, { ...shown(g), ...(!g.pass || same(g.pass, given(q)) ? { room: g.room } : {}) }); pass(q, s, g, m[2]).catch((e) => { log('pass', e); s.destroy(); });
+  });
+  server.on('upgrade', (q, sock) => { sock.on('error', () => {}); if (q.url.split('?')[0] === '/host') host(q, sock); else sock.destroy(); }); server.games = games; server.stop = () => new Promise((ok) => { clearInterval(tick); clearInterval(slow); for (const g of games.values()) { clearTimeout(g.gone); const w = g.ws; g.ws = null; w?.close(1001, 'Closing'); } games.clear(); server.close(ok); server.closeAllConnections(); }); return server;
+}
+if (import.meta.filename === process.argv[1]) { const port = +(process.env.PORT || 8840), s = lobby({ log: (...a) => console.log(new Date().toISOString(), ...a) }); for (const e of ['SIGINT', 'SIGTERM']) process.on(e, () => s.stop().then(() => process.exit(0))); s.listen(port, process.env.HOST || '127.0.0.1', () => console.log('lobby on', port)); }

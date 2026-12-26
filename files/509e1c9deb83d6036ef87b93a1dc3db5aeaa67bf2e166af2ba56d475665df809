@@ -1,0 +1,68 @@
+// One-ply battle AI: scores every option by value removed minus value lost.
+import { UNITS } from './units.js';
+import { SPELLS } from './spells.js';
+import { alive, alsoHit, apply, canShoot, dist, estimate, neighbors, reachable, spellHit, spellTargets, totalHp } from './battle.js';
+const val = (s, hp) => (Math.min(hp, totalHp(s)) / UNITS[s.id].hp) * UNITS[s.id].power;
+const mid = ([a, b]) => (a + b) / 2;
+const has = (s, t) => UNITS[s.id].traits.includes(t);
+
+function bestSpell(b, side) {
+  let best = null, top = 0;
+  const S = b.sides[side]; if (S.cast || !S.spells.length) return null;
+  const total = alive(b).reduce((m, s) => m + val(s, 1e9), 0);
+  for (const id of S.spells) {
+    const sp = SPELLS[id];
+    for (const t of spellTargets(b, side, id)) {
+      let v = 0; const w = val(t, 1e9);
+      if (sp.kind === 'damage') {
+        v = val(t, spellHit(b, side, id, t));
+        if (sp.splash) for (const h of neighbors(t.hex)) { const o = alive(b).find((q) => q.hex === h); if (o) v += (o.side === side ? -1 : 1) * val(o, spellHit(b, side, id, o) / 2); }
+      } else if (sp.kind === 'mend') v = Math.min(val(t, sp.base + sp.per * S.power), w) * 0.9;
+      else if (sp.kind === 'control') v = w * (sp.root ? (has(t, 'shot') ? 0 : 0.10) : 0.22);
+      else if (sp.stat === 'aim') v = has(t, 'shot') ? w * 0.14 : 0;
+      else if (sp.stat === 'speed') v = has(t, 'shot') ? 0 : w * 0.05;
+      else v = w * 0.12;
+      v /= Math.sqrt(sp.cost);
+      if (v > top) { top = v; best = { type: 'cast', spell: id, target: t.i }; }
+    }
+  }
+  return top > total * 0.004 ? best : null;
+}
+export function chooseAction(b, { noCast = false } = {}) {
+  const s = b.stacks[b.active], side = s.side;
+  if (!noCast) { const c = bestSpell(b, side); if (c) return c; }
+  const foes = alive(b, 1 - side);
+  if (canShoot(b, s)) {
+    let best = null, top = -1;
+    for (const t of foes) { const d = mid(estimate(b, s, t, { ranged: true })); const v = val(t, d) * (d >= totalHp(t) ? 1.3 : 1) * (has(t, 'shot') ? 1.15 : 1); if (v > top) { top = v; best = t; } }
+    return { type: 'shoot', target: best.i };
+  }
+  const reach = reachable(b, s); let best = null, top = -Infinity;
+  for (const t of foes) for (const h of neighbors(t.hex)) {
+    if (!reach.has(h)) continue;
+    const moved = reach.get(h), d = mid(estimate(b, s, t, { moved })) * (has(s, 'twin') ? 1.2 : 1);
+    const left = Math.max(0, totalHp(t) - d), nLeft = Math.ceil(left / UNITS[t.id].hp);
+    const back = nLeft && t.ret > 0 && !has(s, 'swift') ? mid(estimate(b, t, s, { n: nLeft, retal: true })) : 0;
+    const crowd = neighbors(h).filter((k) => foes.some((f) => f.hex === k)).length - 1;
+    const more = alsoHit(b, s, t, h).reduce((m, [q, k]) => m + val(q, mid(estimate(b, s, q, { moved })) * k), 0);
+    const v = more + val(t, d) * (nLeft ? 1 : 1.3) * (has(t, 'shot') ? 1.3 : 1) - 0.8 * val(s, back) - crowd * 0.03 * val(s, 1e9);
+    if (v > top) { top = v; best = { type: 'attack', target: t.i, from: h }; }
+  }
+  const ownShots = alive(b, side).filter((q) => has(q, 'shot')).reduce((m, q) => m + val(q, 1e9), 0);
+  const foeShots = foes.filter((q) => has(q, 'shot')).reduce((m, q) => m + val(q, 1e9), 0);
+  const hold = (b.siege && side === 1 && b.round < 8) || (ownShots > foeShots * 1.25 && b.round < 5);
+  if (best && top > -0.05 * val(s, 1e9)) return best;
+  if (hold) return { type: 'defend' };
+  // nothing worth hitting: close in on the nearest foe, breaking walls if they are in the way
+  if (b.siege && side === 0 && !has(s, 'fly')) for (const [h] of reach) for (const w of neighbors(h)) if (b.walls[w] > 0) return { type: 'wall', hex: w, from: h };
+  let hex = s.hex, dBest = Infinity;
+  for (const [h] of reach) { const d = Math.min(...foes.map((t) => dist(h, t.hex))); if (d < dBest) { dBest = d; hex = h; } }
+  if (!s.waited && !best && dBest > 1 && b.round < 3) return { type: 'wait' };
+  return hex !== s.hex ? { type: 'move', hex } : best || { type: 'defend' };
+}
+export function autoResolve(b) {
+  let guard = 5000;
+  while (b.winner === null && guard--) { const s = b.stacks[b.active]; apply(b, s.side, chooseAction(b)); }
+  if (b.winner === null) throw new Error('battle did not finish');
+  return b;
+}

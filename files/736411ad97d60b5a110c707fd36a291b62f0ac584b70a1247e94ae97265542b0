@@ -1,0 +1,309 @@
+// Strategic layer. State is plain JSON; act() validates and mutates, returning events.
+import { UNITS, FACTIONS, openTowns, armyPower, factionUnits } from './units.js';
+import { SPELLS } from './spells.js';
+import { ARTIFACTS, BUILDINGS, GROWTH_SHARE, HALL_GOLD, HERO_CAP, LEVEL_CAP, MINE, NAMES, RES, SKILLS, SLOTS, TUNE, WEEK, stoneWorth, xpFor } from './rules.js';
+import { COST, D8, T, flood, genMap, guardArmy, pathTo } from './map.js';
+import { apply as fight, createBattle, survivors } from './battle.js';
+import { chooseAction } from './battle-ai.js';
+import { pick, rand, randInt, shuffle } from './rng.js';
+const bad = (m) => { throw new Error(m); };
+const CONTACT = 9;
+
+export function newGame({ seed, seats, points, map }) {
+  const g = { v: 1, seed: seed | 0, day: 0, map: null, players: [], heroes: [], towns: [], objs: [], battles: [], nextId: 1000, names: [], order: [], done: [], winner: null, target: points || (seats.length > 2 ? TUNE.target4 : TUNE.target2), log: [] };
+  const m = genMap(g, seats.length, map); g.map = { w: m.w, h: m.h, terrain: m.terrain }; g.names = shuffle(g, NAMES);
+  const N = m.w * m.h, fs = openTowns();
+  seats.forEach((s, i) => g.players.push({ name: s.name, ai: !!s.ai, faction: FACTIONS[s.faction] ? s.faction : pick(g, fs), team: s.team ?? i, res: { gold: 6000, wood: 10, stone: 10, aether: 3 }, points: 0, seen: '0'.repeat(N), fallen: [], out: false, homeless: 0 }));
+  for (const o of m.objs) {
+    if (o.type !== 'town') { g.objs.push(o); continue; }
+    const p = g.players[o.seat] ? o.seat : null, f = p === null ? pick(g, fs) : g.players[p].faction;
+    const t = { id: o.id, at: o.at, owner: p, faction: f, name: `${pick(g, ['Alder', 'Briar', 'Copper', 'Dusk', 'Elm', 'Fallow', 'Grey', 'Hearth', 'Low', 'Mar', 'Oaken', 'Thistle'])}${pick(g, ['ford', 'hollow', 'watch', 'mere', 'wick', 'stead', 'gate', 'barrow'])}`,
+      built: ['hall1', 'd1', 'd2'], stock: {}, wounded: {}, army: [], spells: rollSpells(g), builtToday: false, since: p === null ? 1e9 : 0, tired: null };
+    factionUnits(f).slice(0, 2).forEach((u) => { t.stock[u.tier] = u.growth; });
+    t.army = p === null ? guardArmy(g, 520) : []; g.towns.push(t);
+    if (p !== null) { const h = makeHero(g, p, i2cls(p)); h.at = t.at; g.heroes.push(h); }
+  }
+  for (const p of g.players) for (const o of g.objs) if (o.type === 'stone') p.seen = mark(p.seen, o.at);
+  startDay(g, []); return g;
+}
+const i2cls = () => 'marshal';
+const mark = (s, i) => (s[i] === '1' ? s : s.slice(0, i) + '1' + s.slice(i + 1));
+const rollSpells = (g) => [3, 2, 1].flatMap((n, l) => shuffle(g, Object.keys(SPELLS).filter((k) => SPELLS[k].lvl === l + 1)).slice(0, n));
+function makeHero(g, p, cls) {
+  const us = factionUnits(g.players[p].faction), sage = cls === 'sage';
+  return { id: g.nextId++, owner: p, name: g.names.pop() || 'Wanderer', cls, lvl: 1, xp: 0, atk: sage ? 1 : 2, def: sage ? 1 : 2, power: sage ? 2 : 1, focus: sage ? 12 : 9, skills: sage ? { lore: 1 } : { drill: 1 }, spells: sage ? shuffle(g, Object.keys(SPELLS).filter((k) => SPELLS[k].lvl === 1)).slice(0, 2) : ['spark'], arts: [], worn: {}, army: [{ id: us[0].id, n: us[0].growth }, { id: us[1].id, n: Math.ceil(us[1].growth * 0.7) }], mv: 0, rest: 0, choice: null, pend: 0 };
+}
+export function stats(h) {
+  const s = { atk: h.atk, def: h.def, power: h.power, focus: h.focus, move: 0, gold: 0 };
+  for (const [k, r] of Object.entries(h.skills)) for (const q of ['atk', 'def', 'power', 'focus']) s[q] += (SKILLS[k][q] || 0) * r;
+  for (const a of Object.values(h.worn)) for (const q in s) s[q] += ARTIFACTS[a][q] || 0;
+  s.gold += 200 * (h.skills.stewardship || 0); return s;
+}
+export const maxMove = (h) => Math.round((1500 + (h.army.length ? 40 * (Math.min(...h.army.map((a) => UNITS[a.id].speed)) - 4) : 0) + stats(h).move) * (1 + 0.1 * (h.skills.wayfaring || 0)));
+export const strength = (h) => { const s = stats(h); return armyPower(h.army) * (1 + 0.022 * (s.atk + s.def) + (h.spells.length > 1 ? 0.012 * (s.power + s.focus / 2) : 0)); };
+export const allied = (g, a, b) => a !== null && b !== null && a !== undefined && b !== undefined && g.players[a].team === g.players[b].team;
+const hero = (g, id) => g.heroes.find((h) => h.id === id), town = (g, id) => g.towns.find((t) => t.id === id);
+export const townOf = (g, i) => g.towns.find((t) => t.at === i);
+const cheb = (g, a, b) => Math.max(Math.abs((a % g.map.w) - (b % g.map.w)), Math.abs(((a / g.map.w) | 0) - ((b / g.map.w) | 0)));
+export const income = (g, p) => {
+  const r = { gold: 0, wood: 0, stone: 0, aether: 0 };
+  for (const t of g.towns) if (t.owner === p) r.gold += HALL_GOLD[['hall3', 'hall2', 'hall1'].find((b) => t.built.includes(b))];
+  for (const o of g.objs) if (o.type === 'mine' && o.owner === p) r[o.res] += MINE[o.res];
+  for (const h of g.heroes) if (h.owner === p) r.gold += stats(h).gold; return r;
+};
+export const townRank = (g, t) => g.towns.filter((q) => q.owner === t.owner && (q.since < t.since || (q.since === t.since && q.id < t.id))).length;
+export const growthOf = (g, t, tier) => (t.built.includes('d' + tier) ? Math.max(1, Math.round(factionUnits(t.faction)[tier - 1].growth * (t.owner === null ? 0.5 : GROWTH_SHARE[Math.min(4, townRank(g, t))]) * (t.built.includes('muster') ? 1.2 : 1) * (1 + rally(g, t.owner)))) : 0);
+export function rally(g, p) { if (p === null) return 0; const best = Math.max(...g.players.filter((q) => !q.out).map((q) => teamPoints(g, q.team))); return Math.min(TUNE.rallyCap, TUNE.rallyPer * (best - teamPoints(g, g.players[p].team))); }
+
+function reveal(g, p, at, r) {
+  const { w, h } = g.map, x = at % w, y = (at / w) | 0;
+  for (const q of g.players) if (q === g.players[p] || q.team === g.players[p].team) {
+    const s = q.seen.split(''); for (let a = -r; a <= r; a++) for (let b = -r; b <= r; b++) if (a * a + b * b <= r * r + 1 && x + a >= 0 && y + b >= 0 && x + a < w && y + b < h) s[(y + b) * w + x + a] = '1'; q.seen = s.join('');
+  }
+}
+function say(g, ev, p, text) { ev.push({ t: 'msg', p, text }); }
+function news(g, ev, text) { g.log.push({ day: g.day, text }); if (g.log.length > 80) g.log.shift(); ev.push({ t: 'news', text }); }
+
+function startDay(g, ev) {
+  g.day++; g.done = g.players.map((p) => p.out);
+  const week = g.day > 1 && (g.day - 1) % WEEK === 0;
+  g.players.forEach((p, i) => {
+    if (p.out) return;
+    if (g.day > 1) { const inc = income(g, i); for (const r of RES) p.res[r] += inc[r]; }
+    p.homeless = g.towns.some((t) => t.owner === i) ? 0 : p.homeless + 1;
+    if (p.homeless > WEEK) knockOut(g, i, ev, 'has gone a week without a town');
+  });
+  for (const t of g.towns) {
+    t.builtToday = false; t.tired = null;
+    if (week) for (let k = 1; k <= 6; k++) { const n = growthOf(g, t, k); if (n) t.stock[k] = (t.stock[k] || 0) + n; }
+    if (week && t.owner === null) for (const a of t.army) a.n = Math.ceil(a.n * 1.1);
+    if (t.owner !== null) reveal(g, t.owner, t.at, 8);
+  }
+  if (week) { for (const o of g.objs) { if (o.guard) for (const a of o.guard) if (!UNITS[a.id].boss) a.n = Math.ceil(a.n * 1.08); if (o.type === 'camp') o.stock = 1; } news(g, ev, `Week ${(g.day - 1) / WEEK + 1} begins. New recruits gather in the towns.`); }
+  for (const h of g.heroes) { h.mv = h.rest >= g.day ? 0 : maxMove(h); reveal(g, h.owner, h.at, 6); }
+  for (const o of g.objs) if (o.type === 'stone' && o.owner !== null) g.players[o.owner].points += stoneWorth(g.day);
+  checkWin(g, ev); if (g.winner !== null) return;
+  // Everyone acts at once, except players whose heroes start the day near a rival: those take turns.
+  const near = new Set();
+  for (const a of g.heroes) for (const b of [...g.heroes, ...g.towns]) if (b.owner !== null && a.owner !== b.owner && !allied(g, a.owner, b.owner) && cheb(g, a.at, b.at) <= CONTACT) { near.add(a.owner); near.add(b.owner); }
+  const seq = [...near].sort((a, b) => a - b); const k = seq.length ? g.day % seq.length : 0; g.order = [...seq.slice(k), ...seq.slice(0, k)];
+  ev.push({ t: 'day', day: g.day });
+}
+export const canAct = (g, p) => g.winner === null && !g.players[p].out && !g.done[p] && (!g.order.includes(p) || g.order.find((q) => !g.done[q]) === p);
+function teamPoints(g, tm) { return g.players.reduce((s, p) => s + (p.team === tm ? p.points : 0), 0); }
+export function checkWin(g, ev) {
+  if (g.winner !== null) return;
+  const live = [...new Set(g.players.filter((p) => !p.out).map((p) => p.team))];
+  let win = live.length <= 1 ? live[0] ?? g.players[0].team : null, how = 'conquest';
+  if (win === null) { const r = live.map((t) => [teamPoints(g, t), t]).sort((a, b) => b[0] - a[0]); if (r[0][0] >= g.target && r[0][0] > r[1][0]) { win = r[0][1]; how = 'Crown Points'; } }
+  if (win !== null) { g.winner = win; news(g, ev, `${g.players.filter((p) => p.team === win).map((p) => p.name).join(' and ')} won by ${how}.`); ev.push({ t: 'win', team: win }); }
+}
+function knockOut(g, p, ev, why) {
+  if (g.players[p].out) return;
+  g.players[p].out = true; g.done[p] = true; g.heroes = g.heroes.filter((h) => h.owner !== p); for (const t of g.towns) if (t.owner === p) { t.owner = null; t.since = 1e9; } for (const o of g.objs) if (o.owner === p) o.owner = null;
+  news(g, ev, `${g.players[p].name} ${why} and is out.`); checkWin(g, ev);
+}
+const pay = (g, p, cost, k = 1) => { const r = g.players[p].res; for (const q in cost) if (r[q] < cost[q] * k) bad(`Not enough ${q}`); for (const q in cost) r[q] -= cost[q] * k; };
+export function addTo(army, id, n) { const a = army.find((q) => q.id === id); if (a) a.n += n; else { if (army.length >= SLOTS) bad('No free slot'); army.push({ id, n }); } }
+const room = (army, id) => army.length < SLOTS || army.some((a) => a.id === id);
+export const unitCost = (id) => { const u = UNITS[id], c = { gold: u.cost }; if (u.tier === 6) c.aether = 1; return c; };
+
+function gainXp(g, h, xp, ev) {
+  h.xp += Math.round(xp * (1 + 0.15 * (h.skills.learning || 0)));
+  while (h.lvl < LEVEL_CAP && h.xp >= xpFor(h.lvl + 1)) {
+    h.lvl++; h.pend++; const r = rand(g), sage = h.cls === 'sage', c = sage ? [0.15, 0.3, 0.65] : [0.4, 0.8, 0.9];
+    if (r < c[0]) h.atk++; else if (r < c[1]) h.def++; else if (r < c[2]) h.power++; else h.focus += 2;
+    say(g, ev, h.owner, `${h.name} reached level ${h.lvl}.`);
+  }
+  offer(g, h);
+}
+function offer(g, h) { if (h.choice || !h.pend) return; const o = Object.keys(SKILLS).filter((k) => (h.skills[k] || 0) < 3 && (h.skills[k] || Object.keys(h.skills).length < 5)); if (!o.length) { h.pend = 0; return; } h.choice = shuffle(g, o).slice(0, 2); }
+
+export const blockers = (g, p, h) => { const s = new Set(); for (const o of g.objs) s.add(o.at); for (const t of g.towns) s.add(t.at); for (const q of g.heroes) if (q !== h) s.add(q.at); return s; };
+export function routes(g, h, all = false) { const b = blockers(g, h.owner, h), seen = g.players[h.owner].seen; return flood(g.map.w, g.map.h, h.at, (i) => (all || seen[i] === '1' ? COST[g.map.terrain[i]] : Infinity), (i) => b.has(i)); }
+
+function doMove(g, p, a, ev, ctx) {
+  const h = mine(g, p, a.hero); if (h.rest >= g.day) bad(`${h.name} is resting until day ${h.rest + 1}`);
+  const { prev } = routes(g, h); if (!Number.isInteger(a.to) || prev[a.to] === undefined) bad('Bad destination');
+  const path = pathTo(prev, h.at, a.to); if (!path || !path.length) bad('No way there');
+  const went = [h.at], w = g.map.w;
+  for (const i of path) {
+    const diag = i % w !== h.at % w && ((i / w) | 0) !== ((h.at / w) | 0), c = Math.round(COST[g.map.terrain[i]] * (diag ? 1.41 : 1));
+    if (h.mv < c) break;
+    if (g.battles.some((r) => r.foe.kind === 'town' && town(g, r.foe.id).at === i)) { if (went.length === 1) bad('That town is under attack'); break; }
+    const o = g.objs.find((q) => q.at === i), t = townOf(g, i), foe = g.heroes.find((q) => q.at === i && q !== h);
+    if (foe) { if (allied(g, p, foe.owner)) break; h.mv -= c; ev.push({ t: 'moved', p, hero: h.id, path: went, to: i }, { t: 'moved', p: foe.owner, hero: h.id, path: went.slice(-5), to: i }); if (t && t.owner === foe.owner) return begin(g, h, { kind: 'town', id: t.id }, ev, ctx); return begin(g, h, { kind: 'hero', id: foe.id }, ev, ctx); }
+    if (o?.guard?.length) { h.mv -= c; ev.push({ t: 'moved', p, hero: h.id, path: went, to: i }); return begin(g, h, { kind: 'obj', id: o.id }, ev, ctx); }
+    if (t && !allied(g, p, t.owner)) { h.mv -= c; if (t.army.length) { ev.push({ t: 'moved', p, hero: h.id, path: went, to: i }); if (t.owner !== null) ev.push({ t: 'moved', p: t.owner, hero: h.id, path: went.slice(-5), to: i }); return begin(g, h, { kind: 'town', id: t.id }, ev, ctx); } ev.push({ t: 'moved', p, hero: h.id, path: [...went, i] }); h.at = i; capture(g, h, t, ev); return; }
+    h.mv -= c; h.at = i; went.push(i); reveal(g, p, i, 6);
+    if (o) { visit(g, h, o, ev); break; } if (t) enterTown(g, h, t, ev);
+  }
+  ev.push({ t: 'moved', p, hero: h.id, path: went });
+}
+function mine(g, p, id) { const h = hero(g, id); if (!h || h.owner !== p) bad('Not your hero'); if (g.battles.some((r) => r.heroes.includes(id))) bad('That hero is in battle'); return h; }
+function myTown(g, p, id) { const t = town(g, id); if (!t || t.owner !== p) bad('Not your town'); if (g.battles.some((r) => r.foe.kind === 'town' && r.foe.id === id)) bad('That town is under attack'); return t; }
+const known = (t) => t.spells.filter((s) => t.built.includes('spire' + SPELLS[s].lvl));
+function enterTown(g, h, t, ev) { const n = known(t).filter((s) => !h.spells.includes(s)); if (n.length) { h.spells.push(...n); say(g, ev, h.owner, `${h.name} learned ${n.map((s) => SPELLS[s].name).join(', ')}.`); } }
+function visit(g, h, o, ev) {
+  const P = g.players[h.owner], gone = () => { g.objs = g.objs.filter((q) => q !== o); };
+  if (o.type === 'pile') { P.res[o.res] += o.n; gone(); say(g, ev, h.owner, `Found ${o.n} ${o.res}.`); }
+  else if (o.type === 'chest') { gone(); if (P.ai && h.lvl > 5) P.res.gold += 1000; else if (P.ai) gainXp(g, h, 500, ev); else h.chest = (h.chest || 0) + 1; }
+  else if (o.type === 'relic') { gone(); gainArt(h, o.art); say(g, ev, h.owner, `${h.name} found ${ARTIFACTS[o.art].name} and ${Object.values(h.worn).includes(o.art) && !h.arts.includes(o.art) ? 'puts it on' : 'packs it away'}.`); }
+  else if (o.type === 'lair') { if (!o.art) say(g, ev, h.owner, 'The lair lies empty.'); else { const a = o.art; o.art = null; P.res.gold += o.gold; gainArt(h, a); news(g, ev, `${h.name} of ${P.name} has slain the ${UNITS[o.boss].name}.`); say(g, ev, h.owner, `In the lair lay ${o.gold} gold and ${ARTIFACTS[a].name}.`); } }
+  else if (o.type === 'shrine') { if (h.spells.includes(o.spell)) say(g, ev, h.owner, `The shrine teaches ${SPELLS[o.spell].name}, which ${h.name} already knows.`); else { h.spells.push(o.spell); say(g, ev, h.owner, `${h.name} learned ${SPELLS[o.spell].name}.`); } }
+  else if (o.type === 'mine' || o.type === 'stone') { if (!allied(g, h.owner, o.owner)) { o.owner = h.owner; if (o.type === 'stone') news(g, ev, `${P.name} holds a Crownstone.`); else say(g, ev, h.owner, `The ${MINES[o.res]} is yours.`); } }
+  else if (o.type === 'camp') { const u = UNITS[o.unit], n = Math.ceil(u.growth * 0.6); if (!o.stock) say(g, ev, h.owner, 'The camp is empty until next week.'); else if (!room(h.army, u.id)) say(g, ev, h.owner, `No free slot for ${u.name}.`); else { o.stock = 0; addTo(h.army, u.id, n); say(g, ev, h.owner, `${n} ${u.name} joined ${h.name}.`); } }
+}
+export const MINES = { gold: 'gold mine', wood: 'sawmill', stone: 'quarry', aether: 'aether well' };
+/** the place an item goes to: a second charm has its own */
+const fits = (h, a) => { const s = ARTIFACTS[a].slot; return s === 'charm' && h.worn.charm && !h.worn.charm2 ? 'charm2' : s; };
+function gainArt(h, a) { h.arts.push(a); if (!h.worn[fits(h, a)]) wear(h, a); }
+function wear(h, a) { const i = h.arts.indexOf(a); if (i < 0) bad('Not carried'); const s = fits(h, a); h.arts.splice(i, 1); if (h.worn[s]) h.arts.push(h.worn[s]); h.worn[s] = a; }
+function capture(g, h, t, ev) {
+  const old = t.owner; t.owner = h.owner; t.since = g.day; t.army = []; t.wounded = {}; h.at = t.at; reveal(g, h.owner, t.at, 8); enterTown(g, h, t, ev);
+  news(g, ev, `${g.players[h.owner].name} took ${t.name}.`);
+  if (old !== null && !g.towns.some((q) => q.owner === old) && !g.heroes.some((q) => q.owner === old)) knockOut(g, old, ev, 'has lost everything');
+}
+
+// ---- battles -------------------------------------------------------------
+const sideOf = (g, h, army) => { const s = stats(h); return { player: h.owner, army, hero: { id: h.id, name: h.name, cls: h.cls, atk: s.atk, def: s.def, power: s.power, focus: s.focus, spells: h.spells } }; };
+function begin(g, h, foe, ev, ctx) {
+  if (!h.army.length) bad('No army to fight with');
+  let D, siege = 0, defP = null, dh = null, spare = null;
+  if (foe.kind === 'obj') D = { army: g.objs.find((o) => o.id === foe.id).guard };
+  else if (foe.kind === 'hero') { dh = hero(g, foe.id); defP = dh.owner; D = sideOf(g, dh, dh.army); }
+  else {
+    const t = town(g, foe.id); defP = t.owner; dh = g.heroes.find((q) => q.at === t.at) || null; siege = [3, 2, 1].find((k) => t.built.includes('walls' + k)) || 0;
+    const m = []; for (const a of [...(dh?.army || []), ...t.army]) { const q = m.find((z) => z.id === a.id); if (q) q.n += a.n; else m.push({ ...a }); }
+    m.sort((a, b) => armyPower([b]) - armyPower([a])); spare = m.slice(SLOTS); D = dh ? sideOf(g, dh, m.slice(0, SLOTS)) : { player: defP, army: m.slice(0, SLOTS) };
+  }
+  if (g.battles.some((r) => r.heroes.includes(dh?.id) || (foe.kind !== 'hero' && r.foe.kind === foe.kind && r.foe.id === foe.id))) bad('Already in a battle');
+  const human = (p) => p !== null && !g.players[p].ai, b = createBattle({ seed: randInt(g, 1, 2e9), siege, terrain: ['grass', 'forest', 'hills', 'swamp', 'grass', 'grass', 'road'][g.map.terrain[h.at]], sides: [sideOf(g, h, h.army), D] });
+  const r = { id: g.nextId++, b, foe, spare, heroes: [h.id, ...(dh ? [dh.id] : [])], players: [h.owner, defP], ctl: [human(h.owner) ? h.owner : null, human(defP) && ctx.online?.(defP) ? defP : null], start: null, review: false, start0: [armyPower(h.army), armyPower(D.army)] };
+  if (defP === null && r.ctl[0] !== null) r.start = JSON.stringify(b);
+  g.battles.push(r); ev.push({ t: 'battle', id: r.id, players: r.players.filter((p) => p !== null), events: b.opening || [] }); delete b.opening; drive(g, r, ev);
+}
+function drive(g, r, ev) {
+  const out = []; let n = 6000;
+  while (r.b.winner === null && r.ctl[r.b.stacks[r.b.active].side] === null && n--) out.push(...fight(r.b, r.b.stacks[r.b.active].side, chooseAction(r.b)));
+  if (out.length) ev.push({ t: 'fight', id: r.id, players: r.players.filter((p) => p !== null), events: out });
+  if (r.b.winner !== null) { if (r.auto && r.start && r.ctl0 !== undefined) r.review = true; else finish(g, r, ev); }
+}
+function battleAct(g, p, a, ev) {
+  const r = g.battles.find((q) => q.id === a.id); if (!r) bad('No such battle'); const side = r.players.indexOf(p); if (side < 0) bad('Not your battle');
+  if (r.review) { if (a.do === 'accept') { r.review = false; return finish(g, r, ev); } if (a.do === 'replay') { r.b = JSON.parse(r.start); delete r.b.opening; r.start = null; r.auto = false; r.review = false; r.ctl[side] = p; return drive(g, r, ev); } bad('Accept the result or replay it'); }
+  if (a.do === 'auto') { r.auto = true; r.ctl0 = p; r.ctl[side] = null; return drive(g, r, ev); }
+  if (a.do === 'take') { if (r.ctl[side] === null && r.b.winner === null) { r.auto = false; r.ctl[side] = p; } return; }
+  if (r.ctl[side] !== p) bad('The battle is on automatic');
+  if (a.do === 'nudge') a.act = chooseAction(r.b, { noCast: true });
+  if (r.b.stacks[r.b.active]?.side !== side && a.act?.type !== 'retreat') bad('Not your turn');
+  if (a.turn !== undefined && a.turn !== r.b.round + ':' + r.b.active) bad('That turn has already been played'); // a double click must not order the next stack
+  const e = fight(r.b, side, a.act || {}); r.start = null; ev.push({ t: 'fight', id: r.id, players: r.players.filter((q) => q !== null), events: e }); drive(g, r, ev);
+}
+/** where a beaten hero turns up: in the nearest own town that is not under attack, or just outside it when someone is already there */
+function refuge(g, h, lost) {
+  const taken = blockers(g, h.owner, h), { w, h: H, terrain } = g.map;
+  for (const t of g.towns.filter((q) => q.owner === h.owner && q !== lost && !g.battles.some((r) => r.foe.kind === 'town' && r.foe.id === q.id)).sort((a, b) => cheb(g, a.at, h.at) - cheb(g, b.at, h.at))) {
+    if (!g.heroes.some((q) => q !== h && q.at === t.at)) return t.at;
+    for (let k = 1; k <= 3; k++) for (let y = -k; y <= k; y++) for (let x = -k; x <= k; x++) { const X = t.at % w + x, Y = ((t.at / w) | 0) + y, i = Y * w + X; if (Math.max(Math.abs(x), Math.abs(y)) === k && X >= 0 && Y >= 0 && X < w && Y < H && Number.isFinite(COST[terrain[i]]) && !taken.has(i)) return i; }
+  }
+  return null;
+}
+function sendHome(g, h, ev, army, rest, lost) {
+  const own = army.length ? refuge(g, h, lost) : null;
+  h.army = army; h.mv = 0; h.chest = 0;
+  if (own !== null) { h.at = own; h.rest = g.day + rest; return; }
+  g.heroes = g.heroes.filter((q) => q !== h); h.army = []; g.players[h.owner].fallen.push(h); say(g, ev, h.owner, `${h.name} has fallen, and can be hired again in a town.`);
+}
+function finish(g, r, ev) {
+  g.battles = g.battles.filter((q) => q !== r);
+  const { b, foe } = r, h = hero(g, r.heroes[0]), dh = r.heroes[1] ? hero(g, r.heroes[1]) : null, t = foe.kind === 'town' ? town(g, foe.id) : null, o = foe.kind === 'obj' ? g.objs.find((q) => q.id === foe.id) : null;
+  const left = [survivors(b, 0), survivors(b, 1)], lost = [0, 1].map((s) => b.stacks.filter((q) => q.side === s && q.n < q.n0).map((q) => ({ id: q.id, n: q.n0 - q.n }))), w = b.winner;
+  ev.push({ t: 'result', id: r.id, players: r.players.filter((p) => p !== null), winner: w, lost, retreat: b.retreated !== null });
+  const wh = w === 0 ? h : dh, lh = w === 0 ? dh : h;
+  if (r.players[1] !== null) { // 30% of the beaten army comes home wounded
+    const lp = r.players[1 - w], home = g.towns.filter((q) => q.owner === lp && q !== (w === 0 ? t : null)).sort((x, y) => cheb(g, x.at, h.at) - cheb(g, y.at, h.at))[0];
+    if (home) for (const a of [...lost[1 - w], ...(b.retreated === null ? left[1 - w] : [])]) { const n = Math.floor(a.n * TUNE.wounded); if (n) home.wounded[a.id] = (home.wounded[a.id] || 0) + n; }
+    if (wh && lh && lh.owner !== null) { const all = [...Object.values(lh.worn), ...lh.arts]; if (all.length && b.retreated === null) { const a = pick(g, all); const k = Object.keys(lh.worn).find((s) => lh.worn[s] === a); if (k) delete lh.worn[k]; else lh.arts.splice(lh.arts.indexOf(a), 1); gainArt(wh, a); say(g, ev, wh.owner, `${wh.name} took ${ARTIFACTS[a].name}.`); } }
+  }
+  const keep = left[w]; if (wh?.skills.mercy) for (const a of lost[w]) { const n = Math.floor(a.n * 0.07 * wh.skills.mercy); if (n && room(keep, a.id)) addTo(keep, a.id, n); }
+  if (w === 0) { h.army = keep; if (dh) sendHome(g, dh, ev, b.retreated === 1 ? half(left[1]) : [], 2, t); }
+  else { if (dh) dh.army = keep; else if (t) t.army = keep; else if (o) o.guard = keep; if (t && dh) t.army = r.spare || []; else if (t) for (const a of r.spare || []) t.army.length < SLOTS && t.army.push(a); sendHome(g, h, ev, b.retreated === 0 ? half(left[0]) : [], 2); }
+  if (wh) gainXp(g, wh, r.start0[1 - w] * 1.6 * Math.max(0.25, Math.min(1, 1.6 * r.start0[1 - w] / Math.max(1, r.start0[w]))), ev);
+  if (wh && !wh.army.length) sendHome(g, wh, ev, [], 2); // both sides fell together
+  if (w === 0) { if (o) { o.guard = null; h.at = o.at; reveal(g, h.owner, h.at, 6); visit(g, h, o, ev); } if (t) capture(g, h, t, ev); }
+  for (const p of r.players) if (p !== null && !g.towns.some((q) => q.owner === p) && !g.heroes.some((q) => q.owner === p)) knockOut(g, p, ev, 'has lost everything');
+}
+const half = (a) => a.map((q) => ({ id: q.id, n: Math.floor(q.n / 2) })).filter((q) => q.n);
+
+// ---- everything a player can do -----------------------------------------
+const int = (n, max) => (Number.isInteger(n) && n > 0 && n <= max ? n : bad('Bad amount'));
+const inTown = (g, t) => g.heroes.find((h) => h.at === t.at && h.owner === t.owner);
+/** one order from one player; when it leaves nobody with anything to do (the last one may just have been beaten), the next day begins */
+export function act(g, p, a, ctx = {}) { const ev = order(g, p, a, ctx); if (g.winner === null && !g.battles.length && g.done.every(Boolean)) startDay(g, ev); return ev; }
+function order(g, p, a, ctx) {
+  if (!g.players[p]) bad('Unknown player'); const ev = [];
+  if (a.type === 'battle') { battleAct(g, p, a, ev); return ev; }
+  if (a.type === 'resign') { if (g.battles.some((r) => r.players.includes(p))) bad('Finish your battle first'); knockOut(g, p, ev, 'laid down their banners'); return ev; }
+  if (!canAct(g, p)) bad(g.done[p] ? 'Your day is over' : 'A nearby rival is moving first');
+  const P = g.players[p];
+  switch (a.type) {
+    case 'move': doMove(g, p, a, ev, ctx); break;
+    case 'build': {
+      const t = myTown(g, p, a.town), B = Object.hasOwn(BUILDINGS, a.b) ? BUILDINGS[a.b] : bad('Unknown building'); if (t.builtToday) bad('Already built here today'); if (t.built.includes(a.b)) bad('Already built');
+      if ((B.need || []).some((n) => !t.built.includes(n))) bad('Something else is needed first'); pay(g, p, B.cost); t.built.push(a.b); t.builtToday = true;
+      if (a.b[0] === 'd') t.stock[B.tier] = growthOf(g, t, B.tier); const h = inTown(g, t); if (h) enterTown(g, h, t, ev); break;
+    }
+    case 'recruit': {
+      const t = myTown(g, p, a.town), u = Object.hasOwn(UNITS, a.unit) ? UNITS[a.unit] : bad('Unknown creature'); if (u.faction !== t.faction || !t.built.includes((u.up ? 'd' : 'u') + u.tier)) bad('Not available here');
+      const n = int(a.n, t.stock[u.tier] || 0), to = a.hero ? inTown(g, t) || bad('No hero in town') : t; if (!room(to.army, u.id)) bad('No free slot'); pay(g, p, unitCost(u.id), n); t.stock[u.tier] -= n; addTo(to.army, u.id, n); break;
+    }
+    case 'heal': { const t = myTown(g, p, a.town), n = int(a.n, Object.hasOwn(t.wounded, a.unit) ? t.wounded[a.unit] : 0), to = a.hero ? inTown(g, t) || bad('No hero in town') : t; if (!room(to.army, a.unit)) bad('No free slot'); pay(g, p, { gold: Math.ceil(UNITS[a.unit].cost / 2) }, n); t.wounded[a.unit] -= n; if (!t.wounded[a.unit]) delete t.wounded[a.unit]; addTo(to.army, a.unit, n); break; }
+    case 'upgrade': {
+      const t = myTown(g, p, a.town), to = a.hero ? inTown(g, t) || bad('No hero in town') : t, s = to.army.find((q) => q.id === a.unit) || bad('No such stack'), u = UNITS[s.id]; if (!u.up || u.faction !== t.faction || !t.built.includes('u' + u.tier)) bad('Cannot upgrade that here');
+      pay(g, p, { gold: Math.ceil((UNITS[u.up].cost - u.cost) * 1.2) }, s.n); to.army = to.army.filter((q) => q !== s); addTo(to.army, u.up, s.n); break;
+    }
+    case 'give': { // {from:{hero|town}, to:{hero|town}, unit, n}
+      const end = (e) => (e?.hero ? mine(g, p, e.hero) : myTown(g, p, e?.town)), A = end(a.from), B = end(a.to); if (A === B) bad('Pick two different armies'); if (cheb(g, A.at, B.at) > (a.from.town || a.to.town ? 0 : 1)) bad('Too far apart');
+      const s = A.army.find((q) => q.id === a.unit) || bad('No such stack'), n = int(a.n, s.n); if (a.from.hero && A.army.length === 1 && n === s.n) bad('A hero needs at least one creature'); if (!room(B.army, s.id)) bad('No free slot');
+      s.n -= n; if (!s.n) A.army = A.army.filter((q) => q !== s); addTo(B.army, a.unit, n);
+      if (a.from.hero && a.to.hero) A.mv = B.mv = Math.min(A.mv, B.mv); // marching troops stay tired, so hero chains gain nothing
+      else if (a.from.hero) B.tired = Math.min(B.tired ?? Infinity, A.mv); else if (A.tired !== null) B.mv = Math.min(B.mv, A.tired); break;
+    }
+    case 'hire': {
+      const t = myTown(g, p, a.town); if (g.heroes.filter((h) => h.owner === p).length >= HERO_CAP) bad(`${HERO_CAP} heroes at most`); if (g.heroes.some((h) => h.at === t.at)) bad('Someone is already in the town');
+      const i = P.fallen.findIndex((h) => h.id === a.fallen); if (a.fallen && i < 0) bad('Not available'); if (!a.fallen && !['marshal', 'sage'].includes(a.cls)) bad('Unknown calling');
+      pay(g, p, { gold: 2000 }); let h; if (a.fallen) { h = P.fallen.splice(i, 1)[0]; const u = factionUnits(P.faction)[0]; h.army = [{ id: u.id, n: Math.ceil(u.growth / 2) }]; } else h = makeHero(g, p, a.cls);
+      h.at = t.at; h.rest = 0; h.mv = maxMove(h); g.heroes.push(h); enterTown(g, h, t, ev); break;
+    }
+    case 'skill': { const h = mine(g, p, a.hero); if (!h.choice?.includes(a.skill)) bad('Not offered'); h.skills[a.skill] = (h.skills[a.skill] || 0) + 1; h.choice = null; h.pend--; offer(g, h); break; }
+    case 'chest': { const h = mine(g, p, a.hero); if (!h.chest) bad('No chest'); h.chest--; if (a.take === 'gold') P.res.gold += 1000; else gainXp(g, h, 500, ev); break; }
+    case 'wear': wear(mine(g, p, a.hero), a.art); break;
+    case 'doff': { const h = mine(g, p, a.hero); if (!Object.hasOwn(h.worn, a.slot)) bad('Nothing worn there'); h.arts.push(h.worn[a.slot]); delete h.worn[a.slot]; break; }
+    case 'pass': { // an item from one hero to another beside them; slot when it is worn
+      const A = mine(g, p, a.from), B = mine(g, p, a.to); if (A === B) bad('Pick two different heroes'); if (cheb(g, A.at, B.at) > 1) bad('Too far apart'); let art;
+      if (a.slot) { if (!Object.hasOwn(A.worn, a.slot)) bad('Nothing worn there'); art = A.worn[a.slot]; delete A.worn[a.slot]; } else { const i = A.arts.indexOf(a.art); if (i < 0) bad('Not carried'); art = A.arts.splice(i, 1)[0]; }
+      gainArt(B, art); break;
+    }
+    case 'trade': { const t = myTown(g, p, a.town); if (!t.built.includes('market')) bad('Build a market first'); if (!RES.includes(a.give) || !RES.includes(a.get) || a.give === a.get) bad('Bad trade'); const V = { gold: 1, wood: 150, stone: 150, aether: 400 }, n = int(a.n, 99) * (a.get === 'gold' ? 100 : 1); pay(g, p, { [a.give]: Math.ceil(n * V[a.get] * 2 / V[a.give]) }); P.res[a.get] += n; break; }
+    case 'end': if (a.day !== undefined && a.day !== g.day) bad('That day is already over'); if (g.battles.some((r) => r.players.includes(p))) bad('Finish your battle first'); g.done[p] = true; break;
+    default: bad('Unknown action');
+  }
+  return ev;
+}
+
+// ---- what one player is allowed to see ------------------------------------
+export const rough = (n) => (n < 5 ? '1-4' : n < 10 ? '5-9' : n < 20 ? '10-19' : n < 50 ? '20-49' : n < 100 ? '50-99' : '100+');
+export function viewFor(g, p) {
+  const me = g.players[p], ally = (q) => q !== null && allied(g, p, q), eyes = [...g.heroes.filter((h) => ally(h.owner)).map((h) => [h.at, 6]), ...g.towns.filter((t) => ally(t.owner)).map((t) => [t.at, 8])];
+  const sees = (i) => eyes.some(([e, r]) => cheb(g, e, i) <= r), veil = (army) => army.map((a) => ({ id: a.id, rough: rough(a.n) })), seen = (i) => me.seen[i] === '1';
+  return {
+    me: p, day: g.day, winner: g.winner, target: g.target, order: g.order, done: g.done, log: g.log, can: canAct(g, p), income: income(g, p), res: me.res, homeless: me.homeless || 0, fallen: me.fallen.map((h) => ({ id: h.id, name: h.name, cls: h.cls, lvl: h.lvl })), seen: me.seen,
+    map: { w: g.map.w, h: g.map.h, terrain: g.map.terrain.map((t, i) => (seen(i) ? t : -1)) },
+    players: g.players.map((q) => ({ name: q.name, ai: q.ai, faction: q.faction, team: q.team, points: q.points, out: q.out })),
+    heroes: g.heroes.filter((h) => ally(h.owner) || sees(h.at)).map((h) => (ally(h.owner) ? { ...h, stats: stats(h), max: maxMove(h), next: h.lvl < LEVEL_CAP ? xpFor(h.lvl + 1) : null, strength: Math.round(strength(h)) } : { id: h.id, owner: h.owner, name: h.name, cls: h.cls, lvl: h.lvl, at: h.at, army: veil(h.army) })),
+    towns: g.towns.filter((t) => seen(t.at)).map((t) => (ally(t.owner) ? { ...t, spells: known(t), growth: Object.fromEntries([1, 2, 3, 4, 5, 6].map((k) => [k, growthOf(g, t, k)])) } : { id: t.id, at: t.at, owner: t.owner, faction: t.faction, name: t.name, army: sees(t.at) ? veil(t.army) : null })),
+    objs: g.objs.filter((o) => seen(o.at)).map((o) => ({ ...o, guard: o.guard?.length ? veil(o.guard) : null })),
+    battles: g.battles.filter((r) => r.players.includes(p)).map((r) => { const { seed, ...b } = r.b; return { id: r.id, hero: r.heroes[0], b, side: r.players.indexOf(p), mine: r.ctl[r.players.indexOf(p)] === p, review: r.review, canReplay: !!r.start, foe: r.foe, home: r.foe.kind === 'town' ? town(g, r.foe.id).faction : null }; }),
+  };
+}

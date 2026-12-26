@@ -1,0 +1,32 @@
+// Finding friends in the installed game: open matches from the lobby, joining by code, and the host's own notice above the seats. The web version never shows any of it.
+export function friends({ S, $, esc, post, toast, took, seats, cyc }) {
+  let list = null, bad = '', at = 0, pick = null, mine = null, busy = false, asked = 0;
+  const desk = (fn, b = {}) => post('desk/' + fn, b), here = () => S.desk && !S.room && S.gate === 'new' && $('#games');
+  const row = (g) => { const full = g.started || g.taken >= g.seats, seat = pick === g.code; return `<div class="game ${seat ? 'on' : ''}"><button data-do="pick" data-v="${g.code}" ${full ? 'disabled' : ''}><b>${esc(g.name)}</b><small>${esc(g.by)}, ${g.started ? 'being played' : `${g.taken} of ${g.seats} seats taken`}${g.locked ? ', password' : ''}</small></button>${seat ? `<form class="ask" data-ask="${g.code}"><input id="gp" type="password" maxlength="60" placeholder="Password" aria-label="Password" autocomplete="off"><button class="main">Join</button></form>` : ''}</div>`; };
+  const inner = () => (bad ? `<p class="muted">${esc(bad)}</p>` : !list ? '<p class="muted">Looking for open matches. This can take a few seconds.</p>' : list.length ? list.map(row).join('') : '<p class="muted">No open matches right now. Host one, or join with a code.</p>');
+  const draw = () => { const e = $('#games'); if (!e) return; const typed = $('#gp')?.value, on = document.activeElement?.id === 'gp', h = inner(); if (e.dataset.h === h) return; e.dataset.h = h; e.innerHTML = h; const q = $('#gp'); if (q) { if (typed) q.value = typed; if (on || !typed) q.focus(); } };
+  async function look() { if (busy) return; busy = true; at = Date.now(); try { const r = await fetch('/api/desk/games', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }), j = await r.json(); if (r.ok) { list = j.games; bad = ''; if (pick && !list.some((g) => g.code === pick)) pick = null; } else bad = j.error || 'The lobby did not answer'; } catch { bad = 'The game was closed. Start it again.'; } busy = false; draw(); }
+  setInterval(() => { if (here() && !document.hidden && Date.now() - at > 5000) look(); }, 1000); // only while somebody looks at the list, so the lobby can sleep
+  async function enter(code, pass) {
+    const name = $('#nm')?.value || localStorage.bvName || ''; localStorage.bvName = name; const o = await desk('open', { code, pass }); if (!o) return; const a = seats()[o.room]; if (a?.token) return took({ room: o.room, token: a.token }); if (o.started) return toast('That match has already started', true); took(await post(`room/${o.room}/join`, { name }));
+  }
+  document.addEventListener('submit', (e) => { const f = e.target; if (f.dataset?.ask) { e.preventDefault(); enter(f.dataset.ask, $('#gp').value); } else if (f.id === 'bycode') { e.preventDefault(); enter($('#gc').value, $('#gcp').value); } });
+  return {
+    look, /** the page behind "Play with friends" */
+    page: (name) => { setTimeout(look); return `<h2>Play with friends</h2><div class="form"><label>Your name <input id="nm" maxlength="20" value="${name}" placeholder="Name"></label><button class="main big" data-do="gate" data-v="host">Host a match</button></div><h3>Open matches</h3><div id="games">${inner()}</div><h3>Join with a code</h3><form id="bycode" class="bycode"><input id="gc" maxlength="8" placeholder="Code" aria-label="Game code" autocomplete="off" spellcheck="false"><input id="gcp" type="password" maxlength="60" placeholder="Password" aria-label="Password, if there is one" autocomplete="off"><button>Join</button></form>`; },
+    fields: () => `<label>Name of the match <input id="gn" maxlength="40" value="${esc(localStorage.bvGame || '')}" placeholder="For example Friday night"></label><label>Password, if you want one <input id="gw" maxlength="60" autocomplete="off" placeholder="None"></label><div class="fld">Who can find it ${cyc('id="gh"', [[0, 'Everyone in the lobby'], [1, 'Friends with the code']], 0)}</div>`,
+    read: () => ({ name: $('#gn')?.value || '', pass: $('#gw')?.value || '', hidden: $('#gh')?.value === '1' }),
+    async host(room, token, o) { localStorage.bvGame = o.name; mine = { room, ...await desk('host', { room, token, ...o }) }; },
+    /** the notice above the seats: the host's code, or whose computer the match runs on */
+    notice(L, host) {
+      if (!host) return `<p class="muted">This match runs on ${esc(L.seats[0].name)}'s computer. It pauses when they close the game.</p>`; if (mine?.room !== L.id || Date.now() - asked > 4000) { asked = Date.now(); post(`desk/state`, { room: L.id, token: S.token }).then((j) => { if (!j) return; const was = JSON.stringify(mine); mine = { room: L.id, ...j }; if (JSON.stringify(mine) !== was) S.redraw?.(); }); }
+      const m = mine?.room === L.id ? mine : {}, on = !!m.code; return `<div class="invite code"><div><small>Game code</small><output>${on ? m.code : '······'}</output></div><p>${on ? `Friends find <b>${esc(m.name || 'this match')}</b> under Play with friends${m.hidden ? ' only by this code' : ', or by this code'}.${m.pass ? ` The password is <b>${esc(m.pass)}</b>.` : ''}${m.up === false ? ' <span class="bad">Reconnecting to the lobby.</span>' : ''}` : 'Friends cannot see this match yet.'}</p>${on ? '<button data-do="copycode">Copy code</button><button data-do="unhost">Hide match</button>' : '<button class="main" data-do="rehost">Open to friends</button>'}</div>`;
+    },
+    DO: {
+      pick: (d) => { const g = list?.find((q) => q.code === d.v); if (!g) return null; if (!g.locked) return enter(g.code, ''); pick = pick === g.code ? null : g.code; return draw(); },
+      copycode: () => { const t = mine.code; return (navigator.clipboard?.writeText(t) || Promise.reject()).then(() => toast('Code copied')).catch(() => toast('The code is ' + t)); },
+      unhost: async () => { if (await desk('unhost', { room: S.room, token: S.token })) { mine = { room: S.room }; S.redraw?.(); toast('Friends can no longer reach this match'); } },
+      rehost: async () => { const j = await desk('host', { room: S.room, token: S.token, name: mine?.name || localStorage.bvGame || '', pass: mine?.pass || '', hidden: mine?.hidden }); if (j) { mine = { room: S.room, ...mine, ...j }; asked = 0; S.redraw?.(); } },
+    },
+  };
+}

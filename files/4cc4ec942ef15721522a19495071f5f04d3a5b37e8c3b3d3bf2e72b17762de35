@@ -1,0 +1,68 @@
+// The title page comes alive: banners and flags in the wind, drifting clouds and mist, trees that stir, lit windows and fireflies.
+import { pic } from '/art.js'; import { Birds, lamp, rays, weather } from '/ambience.js'; import { step } from '/fx.js'; import { cloth, dot, shade, still } from '/alive.js';
+const R = (a, b) => a + Math.random() * (b - a), IW = 1920, IH = 1080, mk = (w, h) => { const k = document.createElement('canvas'); k.width = w; k.height = h; return k; };
+/** each flag of the castle: where it hangs in the picture, its size, and its row in flags.webp */
+const FLAGS = [[1407, 39, 27, 16, 0], [1570, 211, 44, 22, 18], [1264, 217, 41, 21, 42], [1552, 379, 46, 24, 65], [1774, 379, 47, 23, 91], [1300, 381, 44, 22, 116], [1629, 381, 17, 22, 140], [1088, 383, 42, 22, 164], [1189, 385, 31, 19, 188]];
+const LIGHTS = [[1410, 384, 62], [1144, 620, 40], [1700, 420, 30], [1698, 570, 30], [1404, 186, 26], [1704, 228, 28], [1299, 517, 24], [1558, 519, 24]];
+/** long banners on the castle walls: middle, top, width, length */
+const DROPS = [[1194, 672, 50, 128], [1424, 676, 54, 134], [1676, 676, 52, 130]];
+/** standards planted in the grass, the far one first: foot, height of the pole, length and height of the cloth */
+const POLES = [[742, 940, 225, 96, 65], [858, 1012, 400, 172, 116]];
+/** tree tops that stir in the wind: middle and half size */
+const TREES = [[1052, 916, 80, 52], [548, 966, 74, 56], [1452, 910, 80, 62], [1568, 950, 74, 62], [1650, 1000, 70, 60], [1738, 1016, 60, 54], [1860, 966, 66, 48], [28, 832, 84, 70], [152, 754, 62, 44], [285, 700, 62, 50], [370, 698, 56, 46], [472, 706, 50, 40], [590, 700, 72, 52], [688, 744, 78, 62], [764, 706, 56, 44], [1010, 678, 36, 34], [110, 610, 76, 48], [312, 612, 70, 40]];
+/** roofs that stand in front of the clouds */
+const ROOFS = [[1254, 152, 1198, 262, 1310, 262], [1401, 86, 1323, 252, 1477, 252], [1551, 145, 1491, 256, 1611, 256], [1691, 80, 1602, 302, 1777, 302], [1410, 216, 1310, 340, 1506, 340]];
+let made = null;
+/** the cloth of the banners, woven once: [flying standard, hanging banner], each also in full shadow and full light */
+function weave() {
+  if (made) return made;
+  const crest = (c, x, y, s) => { const p = () => { c.beginPath(); c.moveTo(x - s, y + s * 0.62); c.lineTo(x - s * 1.12, y - s * 0.38); c.lineTo(x - s * 0.52, y + s * 0.1); c.lineTo(x, y - s * 0.82); c.lineTo(x + s * 0.52, y + s * 0.1); c.lineTo(x + s * 1.12, y - s * 0.38); c.lineTo(x + s, y + s * 0.62); c.closePath(); }; const g = c.createLinearGradient(0, y - s, 0, y + s); g.addColorStop(0, '#f0cf7c'); g.addColorStop(0.55, '#c9983e'); g.addColorStop(1, '#8a5f1e'); p(); c.lineJoin = 'round'; c.lineWidth = s * 0.16; c.strokeStyle = 'rgba(12,16,44,.55)'; c.stroke(); c.fillStyle = g; c.fill(); for (const [a, b] of [[-1.12, -0.46], [0, -0.92], [1.12, -0.46]]) { c.beginPath(); c.arc(x + a * s, y + b * s, s * 0.15, 0, 7); c.fill(); } c.fillStyle = 'rgba(40,24,8,.55)'; c.fillRect(x - s * 0.94, y + s * 0.3, s * 1.88, s * 0.09); };
+  const make = (w, h, outline, draw) => { const k = mk(w, h), c = k.getContext('2d'); c.save(); outline(c, 0); c.clip(); const g = c.createLinearGradient(0, 0, w * 0.3, h); g.addColorStop(0, '#2c4690'); g.addColorStop(1, '#182a63'); c.fillStyle = g; c.fillRect(0, 0, w, h); outline(c, 9); c.lineWidth = 7; c.strokeStyle = '#b98a38'; c.stroke(); c.lineWidth = 1.5; c.strokeStyle = '#efd28a'; c.stroke(); draw(c); c.globalAlpha = 0.045; for (let y = 0; y < h; y += 2) { c.fillStyle = y % 4 ? '#000' : '#fff'; c.fillRect(0, y, w, 1); } for (let x = 0; x < w; x += 3) { c.fillStyle = x % 2 ? '#000' : '#fff'; c.fillRect(x, 0, 1, h); } c.globalAlpha = 0.05; for (let i = 0; i < 90; i++) { c.fillStyle = i % 2 ? '#fff' : '#000'; c.beginPath(); c.ellipse(R(0, w), R(0, h), R(8, 34), R(4, 16), R(0, 3), 0, 7); c.fill(); } c.restore(); const tint = (col) => { const t = mk(w, h), q = t.getContext('2d'); q.drawImage(k, 0, 0); q.globalCompositeOperation = 'source-in'; q.fillStyle = col; q.fillRect(0, 0, w, h); return t; }; return [k, tint('#0a0c26'), tint('#ffe2b0')]; };
+  return (made = [
+    make(344, 232, (c, i) => { c.beginPath(); c.moveTo(i, i); c.lineTo(344 - i * 2.4, i + 14); c.lineTo(262 - i, 116); c.lineTo(344 - i * 2.4, 218 - i); c.lineTo(i, 232 - i); c.closePath(); }, (c) => crest(c, 128, 118, 50)),
+    make(120, 300, (c, i) => { c.beginPath(); c.moveTo(i, i - 4); c.lineTo(120 - i, i - 4); c.lineTo(120 - i, 256 - i); c.lineTo(60, 300 - i * 1.5); c.lineTo(i, 256 - i); c.closePath(); }, (c) => crest(c, 60, 118, 30)),
+  ]);
+}
+/** a gust: the wind is never quite even */
+const gust = (now) => 0.72 + 0.28 * Math.sin(now / 2700) * Math.sin(now / 1130 + 1);
+/** cloth that flies from a pole, with light and shadow in its folds */
+function fly(c, [k, dark, light], x, y, w, h, now, seed) {
+  const n = Math.max(24, Math.min(80, Math.round(w / 2.6))), sw = k.width / n, G = gust(now); let at = x;
+  for (let i = 0; i < n; i++) { const t = i / n, a = Math.min(1, t * 1.9), f = now / 330 + seed - t * 7.4, dy = (Math.sin(f) * 0.11 + Math.sin(f * 0.53 + 1.3) * 0.05) * h * a * G + t * t * h * (0.2 - 0.14 * G), s = Math.cos(f) * a * G, d = (w / n) * (1 - 0.16 * Math.abs(s)), sq = 1 - 0.05 * a * (1 + Math.sin(f)); for (const [im, o] of [[k, 1], s > 0 ? [dark, s * 0.62] : [light, -s * 0.3]]) { c.globalAlpha = o; c.drawImage(im, i * sw, 0, sw, k.height, at, y + dy, d + 0.7, h * sq); } at += d; }
+  c.globalAlpha = 1;
+}
+/** cloth that hangs from a wall and swells in the wind */
+function hang(c, [k, dark, light], x, y, w, h, now, seed) {
+  const n = Math.max(20, Math.min(60, Math.round(h / 2.6))), sh = k.height / n, G = gust(now + seed * 900);
+  for (let i = 0; i < n; i++) { const t = i / n, f = now / 620 + seed - t * 4.6, a = t * G, s = Math.cos(f) * Math.min(1, t * 1.6) * G, dx = Math.sin(f) * w * 0.10 * a, q = w * (1 + 0.05 * Math.sin(f + 1) * a); for (const [im, o] of [[k, 1], s > 0 ? [dark, 0.14 + s * 0.5] : [light, -s * 0.2]]) { c.globalAlpha = o; c.drawImage(im, 0, i * sh, k.width, sh, x - q / 2 + dx, y + (h * i) / n, q, h / n + 0.7); } }
+  c.globalAlpha = 1;
+}
+let puffs = null;
+/** three long soft wisps that serve as clouds and as mist */
+function wisps() { return (puffs ||= [0, 1, 2].map(() => { const k = mk(512, 160), c = k.getContext('2d'); for (let i = 0; i < 70; i++) { const u = R(-1, 1), x = 256 + u * 190, y = 80 + R(-1, 1) * 34 * (1 - u * u), r = R(14, 44) * (1.1 - Math.abs(u) * 0.6); c.save(); c.translate(x, y); c.scale(1.9, 0.62); const g = c.createRadialGradient(0, 0, 0, 0, 0, r); g.addColorStop(0, 'rgba(255,255,255,.11)'); g.addColorStop(1, 'rgba(255,255,255,0)'); c.fillStyle = g; c.beginPath(); c.arc(0, 0, r, 0, 7); c.fill(); c.restore(); } c.globalCompositeOperation = 'source-in'; const g = c.createLinearGradient(0, 20, 0, 140); g.addColorStop(0, '#fff0d8'); g.addColorStop(1, '#eab49c'); c.fillStyle = g; c.fillRect(0, 0, 512, 160); return k; })); }
+export class Title {
+  constructor(root) { this.root = root; this.cv = document.createElement('canvas'); this.cv.id = 'ttl'; this.cv.setAttribute('aria-hidden', 'true'); this.c = this.cv.getContext('2d'); this.p = []; this.birds = new Birds(12); this.last = 0; this.stamp = ''; this.leaves = null; this.flies = Array.from({ length: 26 }, () => ({ x: R(620, 1900), y: R(840, 1050), p: R(0, 60), s: R(0.6, 1.3) })); }
+  draw(now) {
+    if (this.root.classList.contains('hidden')) return; const { cv, c } = this; if (cv.parentNode !== this.root) this.root.prepend(cv); // the page rewrites itself often
+    const W = innerWidth, H = innerHeight, D = Math.min(1.5, devicePixelRatio || 1), bg = pic('/art/vista/title.webp'), fl = pic('/art/vista/flags.webp'), quiet = still(), key = `${W} ${H} ${!!fl} ${quiet}`; if (!bg || (quiet && this.stamp === key)) return; this.stamp = key;
+    if (cv.width !== Math.round(W * D) || cv.height !== Math.round(H * D)) { cv.width = Math.round(W * D); cv.height = Math.round(H * D); } const dt = Math.min(0.05, (now - this.last) / 1000), z = Math.max(W / IW, H / IH), ox = (W - IW * z) * 0.7, oy = (H - IH * z) * 0.5; this.last = now;
+    c.setTransform(D, 0, 0, D, 0, 0); c.imageSmoothingQuality = 'medium'; c.drawImage(bg, ox, oy, IW * z, IH * z); c.imageSmoothingQuality = 'low'; c.save(); c.translate(ox, oy); c.scale(z, z); // from here in the measure of the picture
+    if (!quiet) { this.sky(now); this.mist(now); this.trees(bg, now); }
+    if (fl) FLAGS.forEach(([x, y, w, q, row], i) => cloth(c, fl, 0, row, w, q, x, y, w, q, quiet ? 0 : now, i * 1.7));
+    const [flag, drop] = weave(), t = quiet ? 900 : now; if (W > 700) DROPS.forEach(([x, y, w, h], i) => { c.fillStyle = 'rgba(10,8,20,.28)'; c.fillRect(x - w / 2 + 5, y + 4, w, h * 0.86); hang(c, drop, x, y, w, h, t, i * 2.3); c.fillStyle = '#4a3018'; c.fillRect(x - w / 2 - 6, y - 4, w + 12, 5); c.fillStyle = '#c99a45'; for (const s of [-1, 1]) { c.beginPath(); c.arc(x + s * (w / 2 + 6), y - 1.5, 4, 0, 7); c.fill(); } });
+    for (const [x, y, h, w, q] of POLES) { const r = h * 0.012; shade(c, x + h * 0.03, y, h * 0.1, 0.5); const g = c.createLinearGradient(x - r, 0, x + r, 0); g.addColorStop(0, '#a8743c'); g.addColorStop(0.45, '#7a4e26'); g.addColorStop(1, '#2e1a0c'); fly(c, flag, x, y - h * 0.95, w, q, t, x); c.fillStyle = g; c.fillRect(x - r, y - h, r * 2, h); c.fillStyle = '#d9ab52'; c.beginPath(); c.moveTo(x, y - h - r * 9); c.lineTo(x + r * 2.2, y - h - r * 2.6); c.lineTo(x, y - h + r); c.lineTo(x - r * 2.2, y - h - r * 2.6); c.closePath(); c.fill(); c.fillStyle = 'rgba(60,34,8,.55)'; c.beginPath(); c.moveTo(x, y - h - r * 9); c.lineTo(x + r * 2.2, y - h - r * 2.6); c.lineTo(x, y - h + r); c.closePath(); c.fill(); c.fillStyle = '#c99a45'; for (const k of [0.955, 0.955 - q / h]) c.fillRect(x - r * 1.5, y - h * k - r, r * 3, r * 2); }
+    if (quiet) { c.restore(); return; }
+    LIGHTS.forEach(([x, y, r], i) => lamp(c, x, y, r, now, i * 3, '255,190,90', 0.75)); c.save(); c.globalCompositeOperation = 'lighter';
+    for (const f of this.flies) { const a = Math.max(0, Math.sin(now / 1300 + f.p)) ** 2; if (a > 0.02) dot(c, f.x + Math.sin(now / 2100 + f.p) * 34, f.y + Math.sin(now / 1500 + f.p * 2) * 16, 7 * f.s, '255,214,110', a * 0.85); } c.restore(); c.restore();
+    this.birds.draw(c, 0, H * 0.1, W, H * 0.32, now, dt, { col: 'rgba(52,38,58,.8)', size: 5 }); rays(c, W, H, now, 0.8); weather('crown', this.p, W, H, 2.6); this.p = this.p.filter((p) => step(c, p, dt));
+  }
+  /** clouds that drift behind the towers */
+  sky(now) { const c = this.c, w = wisps(); c.save(); c.beginPath(); c.rect(0, 0, IW, 330); for (const [a, b, d, e, f, g] of ROOFS) { c.moveTo(a, b); c.lineTo(d, e); c.lineTo(d + 8, 332); c.lineTo(f - 8, 332); c.lineTo(f, g); c.closePath(); } c.clip('evenodd'); for (let i = 0; i < 7; i++) { const s = 1.1 + (i % 3) * 0.5, L = IW + 1000, x = ((i * 430 + now * (0.006 + 0.0022 * (i % 3))) % L) - 900; c.globalAlpha = 0.5 - 0.07 * (i % 3); c.drawImage(w[i % 3], x, 6 + ((i * 97) % 170), 512 * s, 100 * s); } c.restore(); }
+  /** mist that creeps along the valley */
+  mist(now) { const c = this.c, w = wisps(); c.save(); c.beginPath(); c.rect(0, 540, 1034, 330); c.clip(); for (let i = 0; i < 6; i++) { const L = 1034 + 900, x = ((i * 390 + now * (0.010 + 0.004 * (i % 2))) % L) - 800; c.globalAlpha = 0.2 + 0.08 * Math.sin(now / 4000 + i * 2); c.drawImage(w[i % 3], x, 575 + ((i * 67) % 150), 760, 120); } c.restore(); }
+  /** each tree top is a soft cut-out of the picture itself, moved a little by the wind */
+  trees(bg, now) {
+    this.leaves ||= TREES.map(([x, y, a, b]) => { const k = mk(a * 2, b * 2), c = k.getContext('2d'); c.drawImage(bg, (x - a) * bg.width / IW, (y - b) * bg.height / IH, a * 2 * bg.width / IW, b * 2 * bg.height / IH, 0, 0, a * 2, b * 2); c.globalCompositeOperation = 'destination-in'; c.translate(a, b); c.scale(a, b); const g = c.createRadialGradient(0, 0, 0.62, 0, 0, 1); g.addColorStop(0, '#000'); g.addColorStop(1, 'rgba(0,0,0,0)'); c.fillStyle = g; c.fillRect(-1, -1, 2, 2); return k; });
+    const c = this.c, G = gust(now); TREES.forEach(([x, y, a, b], i) => { const t = now / 900 + x * 0.006, s = b / 60, dx = (Math.sin(t) * 2.6 + Math.sin(t * 2.7 + i) * 0.9) * G * s, dy = Math.sin(t * 1.6 + i) * 0.8 * s; c.drawImage(this.leaves[i], x - a + dx, y - b + dy); });
+  }
+}

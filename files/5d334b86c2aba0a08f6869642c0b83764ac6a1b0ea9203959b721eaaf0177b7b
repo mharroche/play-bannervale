@@ -1,0 +1,177 @@
+// Ten factions, six tiers each, every unit with one upgrade, plus wild creatures without a town.
+// Price and weekly growth are DERIVED from fighting power, so no unit is a hidden bargain or a trap.
+export const FACTIONS = {
+  crown: { name: 'Crownhold', walls: ["Curtain Wall", "High Walls", "Great Bastion"], homes: ["Barracks", "Archery Tower", "Sword Hall", "Royal Stables", "Cathedral", "Griffin Tower"],  color: '#4f79c4', trait: 'Shield Line',  blurb: 'Knights and clergy of the white castles.',      traitText: 'Stacks next to an ally take 10% less damage.' },
+  green: { name: 'Greenwood', walls: ["Timber Fence", "Mossy Walls", "Green Towers"], homes: ["Toadstool Glade", "Archers' Platform", "Dancing Pavilion", "Unicorn Arches", "Treant Circle", "Dragon Falls"],  color: '#4f9a52', trait: 'Entangle',     blurb: 'Elves and old beasts of the deep forest.',      traitText: 'Melee hits slow the target by 1 until it has taken its next turn.' },
+  grave: { name: 'Gravemoor', walls: ["Black Wall", "Gloom Walls", "Rampart of the Dead"], homes: ["Graveyard", "Broken Tower", "Charnel Cave", "Mausoleum", "Vampire Manor", "Dragon Bones"],  color: '#7f8f86', trait: 'Soul Feast',   blurb: 'The dead, and those who will not lie down.',    traitText: 'When any stack falls, each Gravemoor stack heals its wounded front creature by up to 7% of the stack’s starting health.' },
+  ash:   { name: 'Ashgate', walls: ["Red Wall", "Spiked Walls", "Infernal Bastion"], homes: ["Imp Crucible", "Fire Altar", "Hound Kennels", "Demon Forge", "Nightmare Stable", "Hell Gate"],    color: '#c4432d', trait: 'Hellfire',     blurb: 'Demons behind walls of black rock and lava.',   traitText: 'Damage grows 4% each round from the first, up to 20%.' },
+  iron:  { name: 'Ironfang', walls: ["Stake Fence", "Log Walls", "War Rampart"], homes: ["Goblin Tents", "Axe Range", "Orc Longhouse", "Wolf Den", "Ogre Hut", "Cyclops Cave"],   color: '#b0702f', trait: 'Blood Frenzy', blurb: 'Orcs and wild tribes of the red cliffs.',       traitText: 'Deals 12% more melee damage to stacks that have already lost creatures.' },
+  spire: { name: 'Highspire', walls: ["Marble Wall", "White Rampart", "Gilded Bastion"], homes: ["Armour Workshop", "Library", "Gargoyle Parapet", "Golem Foundry", "Golden Pavilion", "Cloud Temple"],  color: '#8a68c8', trait: 'Warded',       blurb: 'Wizards of the snow-bound marble towers.',      traitText: 'Takes 15% less damage from shots and spells.' },
+  forge: { name: 'Deepforge', walls: ["Stone Wall", "Heavy Walls", "Copper Towers"], homes: ["Mine", "Crossbow Range", "Shield Hall", "Bear Stable", "Rune Forge", "Colossus Plinth"],  color: '#d0a23c', trait: 'Stone Skin',   blurb: 'Dwarves of the great halls under the mountain.', traitText: 'Takes 10% less melee damage.' },
+  moor:  { name: 'Wildmoor', walls: ["Stone Fence", "Tusk Wall", "Great Tusk Ring"], homes: ["Wolf Den", "Serpent Pit", "Boar Pen", "Eagle Rock", "Labyrinth", "Hydra Pool"],   color: '#93823f', trait: 'Pounce',       blurb: 'Beasts of the untamed grassland.',              traitText: 'Melee gains 3% damage per hex moved, up to 15%.' },
+  night: { name: 'Nightvault', walls: ["Web Wall", "Obsidian Wall", "Violet Bastion"], homes: ["Spider Hollow", "Hunters' Ledge", "Veiled House", "Gorgon Garden", "Troll Cavern", "Queen's Web"],  color: '#6b4fb0', trait: 'Ambush',  blurb: 'Dark elves of the black halls below the world.',  traitText: 'The first attack of each stack deals 30% more damage.' },
+  sand:  { name: 'Sandthrone', walls: ["Mudbrick Wall", "Sandstone Wall", "Golden Rampart"], homes: ["Jackal Shrine", "Archers' Terrace", "Scorpion Pit", "Caravan Court", "Scarab Vault", "Phoenix Pyre"],  color: '#c99a3a', trait: 'Mirage',  blurb: 'The old desert kingdom of gold domes and tombs.',  traitText: 'The first attack against each stack deals 30% less damage.' },
+};
+// What is announced but not in the game yet: towns nobody can pick or meet, and the lairs of the great beasts. Empty the list and set lairs to true to open them.
+export const LATER = { towns: [], lairs: true }, openTowns = () => Object.keys(FACTIONS).filter((f) => !LATER.towns.includes(f));
+// Creatures that serve no town: they guard the map and can join from camps.
+export const WILD = { name: 'Wild creature', color: '#8a7a5c' };
+export const kinOf = (u) => FACTIONS[u.faction] || WILD;
+export const TRAITS = {
+  fly:    ['Flying', 'Moves over anything.', 1.12],
+  shot:   ['Ranged', 'Shoots; half damage beyond 6 hexes. Cannot shoot with an enemy adjacent, and deals 40% less in melee.', 1.35],
+  swift:  ['Swift strike', 'Nobody strikes back at it, and it can leave an enemy\'s side unharmed.', 1.18],
+  twin:   ['Twin strike', 'Strikes twice at 60% damage.', 1.15],
+  cleave: ['Cleave', 'Also hits one other enemy next to it for half damage.', 1.12],
+  guard:  ['Shielded', 'Takes 25% less damage from shots.', 1.05],
+  regen:  ['Regrowth', 'The wounded front creature heals each round.', 1.05],
+  drain:  ['Drain', 'Its wounded front creature heals by 25% of the melee damage dealt.', 1.12],
+  charge: ['Charge', '+5% melee damage per hex moved, up to 25%.', 1.08],
+  thorns: ['Thorns', 'Returns 15% of melee damage taken.', 1.08],
+  ready:  ['Ever ready', 'Retaliates twice each round.', 1.07],
+  venom:  ['Venom', 'Hits leave poison worth 25% of the damage over 2 rounds.', 1.10],
+  steady: ['Unshakable', 'Spells cannot root it or make it skip a turn.', 1.03],
+  // only the great beasts of the lairs have these
+  breath:  ['Fire breath', 'Its attack also burns the two hexes behind the target.', 1.15],
+  triple:  ['Three heads', 'Attacks up to three neighbouring enemies at once.', 1.2],
+  trample: ['Trample', 'Everyone standing next to the target takes half the damage as well.', 1.15],
+  raise:   ['Raise dead', 'Creatures it kills stand up again as skeletons on its side.', 1.2],
+  quake:   ['Earthshaker', 'Its blow knocks the target back one hex, too stunned to strike back.', 1.15],
+};
+// id, name, upgraded name, tier, hp, atk, def, dmgMin, dmgMax, speed, initiative, traits, extra traits of the upgrade
+const R = {
+  crown: [
+    ['spearman', 'Spearman', 'Halberdier', 1, 7, 4, 5, 1, 2, 5, 8, ['guard'], []],
+    ['longbow', 'Longbowman', 'Royal Archer', 2, 11, 6, 4, 2, 4, 4, 9, ['shot'], ['steady']],
+    ['swordsman', 'Swordsman', 'Shield Captain', 3, 27, 8, 10, 3, 5, 5, 8, ['guard'], ['ready']],
+    ['knight', 'Knight', 'Paladin', 4, 40, 11, 9, 7, 10, 7, 11, ['charge'], ['steady']],
+    ['priest', 'War Priest', 'High Cleric', 5, 74, 12, 13, 12, 17, 5, 9, ['regen'], ['cleave']],
+    ['griffin', 'Griffin', 'Royal Griffin', 6, 160, 18, 17, 27, 37, 8, 12, ['fly'], ['ready']],
+  ],
+  green: [
+    ['sprite', 'Sprite', 'Pixie', 1, 5, 4, 3, 1, 2, 7, 12, ['fly'], ['swift']],
+    ['elfarcher', 'Elf Archer', 'Elf Ranger', 2, 10, 7, 4, 2, 4, 5, 11, ['shot'], ['steady']],
+    ['bladedancer', 'Blade Dancer', 'Blade Master', 3, 23, 9, 7, 3, 5, 6, 12, ['twin'], ['ready']],
+    ['unicorn', 'Unicorn', 'Silver Unicorn', 4, 40, 10, 10, 7, 10, 7, 11, ['steady'], ['charge']],
+    ['treant', 'Treant', 'Ancient Treant', 5, 90, 12, 14, 11, 15, 4, 6, ['regen'], ['thorns']],
+    ['greendragon', 'Forest Dragon', 'Emerald Dragon', 6, 172, 18, 18, 27, 37, 8, 10, ['fly'], ['venom']],
+  ],
+  grave: [
+    ['skeleton', 'Skeleton', 'Skeleton Warrior', 1, 6, 5, 4, 1, 2, 5, 8, ['steady'], ['guard']],
+    ['bonearcher', 'Bone Archer', 'Grave Archer', 2, 10, 6, 4, 2, 4, 4, 9, ['shot'], ['venom']],
+    ['ghoul', 'Ghoul', 'Ghast', 3, 26, 8, 7, 4, 5, 6, 9, ['regen'], ['venom']],
+    ['wraith', 'Wraith', 'Spectre', 4, 32, 10, 9, 7, 9, 7, 11, ['fly'], ['swift']],
+    ['vampire', 'Vampire', 'Vampire Lord', 5, 68, 14, 12, 12, 16, 7, 12, ['drain'], ['swift']],
+    ['bonedragon', 'Bone Dragon', 'Death Dragon', 6, 165, 19, 17, 28, 38, 8, 9, ['fly'], ['venom']],
+  ],
+  ash: [
+    ['imp', 'Imp', 'Fire Imp', 1, 6, 5, 3, 1, 3, 7, 10, ['charge'], []],
+    ['cultist', 'Fire Cultist', 'Hellcaller', 2, 10, 7, 3, 2, 5, 4, 8, ['shot'], ['steady']],
+    ['hellhound', 'Hellhound', 'Cerberus', 3, 24, 9, 7, 4, 5, 7, 12, ['twin'], ['cleave']],
+    ['demon', 'Horned Demon', 'Demon Brute', 4, 42, 11, 9, 7, 10, 5, 8, ['thorns'], ['guard']],
+    ['nightmare', 'Nightmare Rider', 'Doom Rider', 5, 70, 15, 11, 13, 18, 7, 11, ['charge'], ['steady']],
+    ['archfiend', 'Archfiend', 'Infernal Overlord', 6, 164, 20, 17, 29, 40, 7, 10, ['fly'], ['cleave']],
+  ],
+  iron: [
+    ['goblin', 'Goblin', 'Goblin Raider', 1, 6, 5, 3, 1, 2, 6, 9, ['twin'], []],
+    ['axethrower', 'Axe Thrower', 'Orc Hurler', 2, 12, 6, 4, 2, 5, 4, 8, ['shot'], ['steady']],
+    ['orc', 'Orc Warrior', 'Orc Champion', 3, 27, 9, 7, 4, 6, 5, 8, ['ready'], ['cleave']],
+    ['wolfrider', 'Wolf Rider', 'Warg Rider', 4, 36, 11, 7, 7, 10, 8, 12, ['charge'], ['twin']],
+    ['ogre', 'Ogre', 'Ogre Chieftain', 5, 88, 14, 11, 12, 18, 4, 6, ['cleave'], ['steady']],
+    ['cyclops', 'Cyclops', 'Elder Cyclops', 6, 186, 20, 16, 30, 42, 5, 7, ['steady'], ['cleave']],
+  ],
+  spire: [
+    ['armour', 'Living Armour', 'Enchanted Armour', 1, 8, 4, 6, 1, 2, 4, 7, ['guard'], ['steady']],
+    ['mage', 'Mage', 'Archmage', 2, 10, 7, 4, 2, 4, 4, 10, ['shot'], ['steady']],
+    ['gargoyle', 'Gargoyle', 'Obsidian Gargoyle', 3, 24, 8, 9, 3, 5, 7, 10, ['fly'], ['guard']],
+    ['golem', 'Stone Golem', 'Steel Golem', 4, 48, 9, 13, 6, 9, 4, 6, ['steady'], ['guard']],
+    ['djinn', 'Djinn', 'Storm Djinn', 5, 64, 15, 11, 13, 17, 7, 13, ['fly'], ['swift']],
+    ['stormgiant', 'Storm Giant', 'Titan of Storms', 6, 182, 19, 19, 28, 38, 5, 9, ['cleave'], ['steady']],
+  ],
+  forge: [
+    ['miner', 'Miner', 'Delver', 1, 8, 4, 5, 1, 2, 4, 7, ['ready'], []],
+    ['crossbow', 'Crossbowman', 'Arbalester', 2, 12, 6, 5, 2, 4, 4, 7, ['shot'], ['steady']],
+    ['shieldbearer', 'Shieldbearer', 'Iron Guard', 3, 30, 7, 11, 3, 5, 4, 6, ['guard'], ['thorns']],
+    ['bearrider', 'Bear Rider', 'Armoured Bear Rider', 4, 44, 11, 9, 7, 10, 6, 9, ['charge'], ['guard']],
+    ['runesmith', 'Runesmith', 'Rune Lord', 5, 78, 14, 13, 12, 17, 5, 8, ['cleave'], ['steady']],
+    ['colossus', 'Stone Colossus', 'Ancestor Colossus', 6, 200, 18, 21, 26, 36, 4, 6, ['steady'], ['thorns']],
+  ],
+  moor: [
+    ['wolf', 'Wolf', 'Dire Wolf', 1, 7, 5, 3, 1, 2, 7, 11, ['charge'], []],
+    ['serpent', 'Giant Serpent', 'Venom Serpent', 2, 11, 6, 4, 2, 4, 5, 9, ['shot'], ['venom']],
+    ['boar', 'Great Boar', 'Iron Tusker', 3, 28, 8, 8, 4, 5, 6, 8, ['charge'], ['thorns']],
+    ['eagle', 'Giant Eagle', 'Storm Eagle', 4, 34, 11, 7, 7, 10, 9, 13, ['fly'], ['swift']],
+    ['minotaur', 'Minotaur', 'Minotaur King', 5, 78, 15, 11, 13, 18, 6, 9, ['cleave'], ['ready']],
+    ['hydra', 'Hydra', 'Great Hydra', 6, 190, 17, 18, 26, 36, 5, 7, ['cleave'], ['regen']],
+  ],
+  night: [
+    ['cavespider', 'Cave Spider', 'Widow Spider', 1, 6, 5, 3, 1, 2, 7, 11, ['venom'], []],
+    ['nighthunter', 'Dark Elf Hunter', 'Night Ranger', 2, 10, 7, 4, 2, 4, 5, 11, ['shot'], ['venom']],
+    ['assassin', 'Dark Elf Assassin', 'Shadowblade', 3, 22, 10, 6, 4, 6, 7, 13, ['twin'], ['swift']],
+    ['gorgon', 'Gorgon', 'Gorgon Matron', 4, 42, 10, 10, 7, 10, 5, 9, ['thorns'], ['venom']],
+    ['cavetroll', 'Cave Troll', 'Deep Troll', 5, 88, 14, 11, 12, 17, 5, 7, ['regen'], ['cleave']],
+    ['spiderqueen', 'Spider Queen', 'Broodmother', 6, 170, 18, 17, 27, 37, 7, 10, ['venom'], ['drain']],
+  ],
+  sand: [
+    ['jackal', 'Jackal Warrior', 'Jackal Guard', 1, 7, 5, 4, 1, 2, 6, 10, ['ready'], []],
+    ['sandarcher', 'Sand Archer', 'Sun Archer', 2, 10, 6, 4, 2, 4, 5, 10, ['shot'], ['steady']],
+    ['scorpion', 'Giant Scorpion', 'Emperor Scorpion', 3, 28, 8, 9, 3, 5, 5, 8, ['venom'], ['guard']],
+    ['camellancer', 'Camel Lancer', 'Sun Lancer', 4, 38, 11, 8, 7, 10, 8, 12, ['charge'], ['swift']],
+    ['scarab', 'Great Scarab', 'Royal Scarab', 5, 80, 13, 14, 12, 17, 6, 9, ['steady'], ['fly']],
+    ['phoenix', 'Phoenix', 'Sun Phoenix', 6, 156, 19, 16, 28, 38, 9, 13, ['fly'], ['regen']],
+  ],
+};
+const WILD_ROWS = [
+    ['mudling', 'Mudling', 'Clay-Eared Mudling', 1, 8, 3, 4, 1, 2, 5, 7, ['regen'], []],
+    ['windfall', 'Windfall Imp', 'Bruised Imp', 1, 7, 4, 3, 1, 2, 6, 9, ['venom'], []],
+    ['wasp', 'Wasp Bower', 'Hornet Bower', 2, 11, 6, 4, 2, 4, 4, 8, ['shot'], ['venom']],
+    ['geode', 'Geode Crab', 'Amethyst Crab', 3, 29, 7, 11, 3, 5, 4, 6, ['guard'], ['thorns']],
+    ['husk', 'Husk Reaper', 'Harvest Reaper', 3, 23, 9, 7, 4, 6, 5, 8, ['cleave'], ['steady']],
+    ['heron', 'Heron Knight', 'Grey Heron Knight', 4, 35, 11, 8, 7, 10, 8, 12, ['fly'], ['swift']],
+    ['moth', 'Moth Widow', 'Lantern Moth', 4, 35, 10, 8, 7, 9, 8, 12, ['fly'], ['drain']],
+    ['slagox', 'Slag Ox', 'Molten Ox', 5, 72, 15, 11, 13, 19, 6, 9, ['charge'], ['cleave']],
+    ['bogwood', 'Bogwood Hulk', 'Drowned Hulk', 5, 86, 12, 14, 11, 16, 4, 6, ['thorns'], ['regen']],
+    ['siltmother', 'Silt Matron', 'Siltmother', 6, 195, 17, 21, 26, 36, 4, 7, ['venom'], ['steady']],
+    ['skyray', 'Sky Ray', 'Tempest Ray', 6, 160, 19, 17, 29, 39, 8, 11, ['fly'], ['cleave']],
+    ['lodeworm', 'Lodestone Worm', 'Lodestar Worm', 6, 180, 18, 20, 27, 37, 5, 7, ['steady'], ['guard']],
+];
+// One of each, alone in its lair. Their power is what an army needs to beat them, measured by tools/bosses.js.
+const BOSS_ROWS = [
+    ['chimera', 'Chimera', 760, 20, 18, 54, 72, 7, 11, ['fly', 'triple', 'ready', 'steady'], 880],
+    ['hillgiant', 'Hill Giant', 940, 21, 18, 70, 96, 5, 8, ['quake', 'steady'], 1070],
+    ['mammoth', 'War Mammoth', 1150, 20, 21, 66, 90, 6, 7, ['trample', 'charge', 'steady'], 1280],
+    ['lichlord', 'Lich Lord', 1150, 23, 19, 72, 98, 5, 12, ['shot', 'raise', 'drain', 'steady'], 1130],
+    ['ancientdragon', 'Ancient Dragon', 1250, 25, 23, 84, 118, 9, 12, ['fly', 'breath', 'ready', 'steady'], 1850],
+];
+export const powerOf = (u) => {
+  const avg = (u.dmg[0] + u.dmg[1]) / 2;
+  const t = u.traits.reduce((m, k) => m * TRAITS[k][2], 1);
+  return Math.sqrt(u.hp * (1 + 0.04 * u.def) * avg * (1 + 0.04 * u.atk)) * t * (1 + 0.03 * (u.speed - 5)) * (1 + 0.015 * (u.init - 9));
+};
+// Weekly power budget per tier: cheap tiers stay relevant because each tier's weekly total is similar.
+export const TIER_BUDGET = [0, 62, 78, 92, 108, 122, 140];
+// Toughness correction per faction, fitted by tools/tune.js. Applied to health AFTER pricing,
+// so it evens out faction traits and synergy without changing cost or growth.
+export const TOUGH = { crown: 1.029, green: 0.987, grave: 0.991, ash: 1.033, iron: 1.015, spire: 1.105, forge: 0.951, moor: 1.019, night: 0.933, sand: 0.949, wild: 1 };
+export const UNITS = {};
+export function build() { for (const [fac, rows] of [...Object.entries(R), ['wild', WILD_ROWS]]) for (const r of rows) {
+  const [id, name, upName, tier, hp, atk, def, dmin, dmax, speed, init, traits, extra] = r;
+  const base = { id, name, faction: fac, tier, hp, atk, def, dmg: [dmin, dmax], speed, init, traits, up: id + '+' };
+  const up = { ...base, id: id + '+', name: upName, hp: Math.round(hp * 1.18), atk: atk + 2, def: def + 2,
+    dmg: [dmin, Math.max(dmax, Math.round(dmax * 1.1))], speed: speed + (extra.length ? 0 : 1), init: init + 1,
+    traits: [...traits, ...extra], up: null, base: id };
+  if (fac === 'wild') base.up = null;
+  for (const u of base.up ? [base, up] : [base]) {
+    u.power = powerOf(u);
+    u.hp = Math.max(1, Math.round(u.hp * TOUGH[fac]));
+    u.cost = Math.round(u.power * (9 + u.tier * 1.2) / 5) * 5;
+    UNITS[u.id] = u;
+  }
+  base.growth = up.growth = Math.max(1, Math.round(TIER_BUDGET[tier] / base.power));
+} }
+build();
+for (const [id, name, hp, atk, def, dmin, dmax, speed, init, traits, power] of BOSS_ROWS) UNITS[id] = { id, name, faction: 'wild', boss: true, tier: 7, hp, atk, def, dmg: [dmin, dmax], speed, init, traits, up: null, power, cost: Math.round(power * 3.5 / 5) * 5, growth: 0 };
+export const BOSSES = BOSS_ROWS.map((r) => r[0]);
+export const wildUnits = () => WILD_ROWS.map((r) => UNITS[r[0]]);
+export const factionUnits = (f, up = false) => R[f].map((r) => UNITS[r[0] + (up ? '+' : '')]);
+export const armyPower = (army) => army.reduce((s, a) => s + (a ? UNITS[a.id].power * a.n : 0), 0);

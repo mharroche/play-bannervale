@@ -1,0 +1,22 @@
+// A very small WebSocket server side (RFC 6455): text messages, pings and closing. Plain Node, no dependencies.
+import { createHash } from 'node:crypto'; import { EventEmitter } from 'node:events';
+const frame = (op, b) => { const n = b.length, h = n < 126 ? Buffer.from([0x80 | op, n]) : n < 65536 ? Buffer.from([0x80 | op, 126, n >> 8, n & 255]) : Buffer.alloc(10); if (n >= 65536) { h[0] = 0x80 | op; h[1] = 127; h.writeBigUInt64BE(BigInt(n), 2); } return Buffer.concat([h, b]); };
+/** answers an upgrade request; returns an object with send(text), close() and the events 'message' and 'close' */
+export function accept(req, sock, max = 4 << 20) {
+  const key = req.headers['sec-websocket-key']; if (!/websocket/i.test(req.headers.upgrade || '') || !key || req.headers['sec-websocket-version'] !== '13') { sock.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); return null; }
+  sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')}\r\n\r\n`);
+  const w = new EventEmitter(); let buf = Buffer.alloc(0), parts = [], size = 0, open = true, alive = true; sock.setNoDelay(true); sock.setTimeout(0);
+  const out = (op, b) => { if (open && !sock.destroyed) sock.write(frame(op, b)); }, gone = () => { if (!open) return; open = false; clearInterval(beat); sock.destroy(); w.emit('close'); };
+  w.send = (t) => out(1, Buffer.from(t)); w.close = (code = 1000, why = '') => { const b = Buffer.alloc(2); b.writeUInt16BE(code); out(8, Buffer.concat([b, Buffer.from(why).subarray(0, 120)])); sock.end(); setTimeout(gone, 500).unref(); }; w.waiting = () => sock.writableLength;
+  const beat = setInterval(() => { if (!alive) return gone(); alive = false; out(9, Buffer.alloc(0)); }, 25000); beat.unref();
+  const read = () => {
+    while (open && buf.length >= 2) {
+      const fin = buf[0] & 0x80, op = buf[0] & 15, masked = buf[1] & 0x80; let n = buf[1] & 127, at = 2; if (!masked || buf[0] & 0x70) return gone(); // people's side must always mask
+      if (n === 126) { if (buf.length < 4) return; n = buf.readUInt16BE(2); at = 4; } else if (n === 127) { if (buf.length < 10) return; const q = buf.readBigUInt64BE(2); if (q > BigInt(max)) return w.close(1009, 'Too large'); n = Number(q); at = 10; }
+      if (size + n > max || (op > 7 && n > 125)) return w.close(1009, 'Too large'); if (buf.length < at + 4 + n) return; const k = buf.subarray(at, at + 4), d = Buffer.from(buf.subarray(at + 4, at + 4 + n)); for (let i = 0; i < n; i++) d[i] ^= k[i & 3]; buf = buf.subarray(at + 4 + n); alive = true;
+      if (op === 8) { out(8, d.subarray(0, 2)); return gone(); } if (op === 9) { out(10, d); continue; } if (op === 10) continue; if (op > 2) return gone();
+      parts.push(d); size += n; if (fin) { const t = Buffer.concat(parts).toString('utf8'); parts = []; size = 0; w.emit('message', t); }
+    }
+  };
+  sock.on('data', (d) => { buf = buf.length ? Buffer.concat([buf, d]) : d; if (buf.length > max + 64) return gone(); read(); }); sock.on('close', gone); sock.on('error', gone); sock.on('end', gone); return w;
+}

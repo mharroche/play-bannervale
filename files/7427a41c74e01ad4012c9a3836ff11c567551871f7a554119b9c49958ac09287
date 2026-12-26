@@ -1,0 +1,22 @@
+// kind: damage | buff | debuff | control | mend. Costs come out of per-battle Focus; one cast per round.
+export const SPELL_CAP = 0.30;   // max share of a stack's starting health one damage spell may remove
+export const MEND_CAP = 0.25;    // max share of a stack mending may return, once per stack
+export const SPELLS = {
+  spark:    { name: 'Kindle',       school: 'flame', lvl: 1, cost: 3, kind: 'damage', base: 21, per: 10,  text: 'Burn one enemy stack.' },
+  brand:    { name: 'Brand',        school: 'flame', lvl: 1, cost: 3, kind: 'debuff', stat: 'def', amt: -4, rounds: 3, text: 'An enemy loses 4 defence for 3 rounds.' },
+  temper:   { name: 'Temper',       school: 'flame', lvl: 2, cost: 4, kind: 'buff', stat: 'atk', amt: 5, rounds: 3, text: 'An ally gains 5 attack for 3 rounds.' },
+  pyre:     { name: 'Falling Pyre', school: 'flame', lvl: 3, cost: 7, kind: 'damage', base: 39, per: 17, splash: true, text: 'Burn an enemy, and its neighbours for half. Hits your own troops too.' },
+  chill:    { name: 'Undertow',     school: 'tide',  lvl: 1, cost: 3, kind: 'debuff', stat: 'speed', amt: -2, rounds: 2, text: 'An enemy loses 2 speed for 2 rounds.' },
+  mend:     { name: 'Mending Rain', school: 'tide',  lvl: 1, cost: 4, kind: 'mend', base: 28, per: 13, text: 'Heal an ally and raise a few of its fallen, once per stack.' },
+  fog:      { name: 'Fogbank',      school: 'tide',  lvl: 2, cost: 4, kind: 'debuff', stat: 'aim', amt: -0.35, rounds: 2, text: 'An enemy deals 35% less ranged damage for 2 rounds.' },
+  freeze:   { name: 'Stillwater',   school: 'tide',  lvl: 3, cost: 6, kind: 'control', rounds: 1, text: 'An enemy skips its next turn. After that nothing can hold it again in this battle.' },
+  bark:     { name: 'Barkskin',     school: 'bloom', lvl: 1, cost: 3, kind: 'buff', stat: 'def', amt: 5, rounds: 3, text: 'An ally gains 5 defence for 3 rounds.' },
+  snare:    { name: 'Bramble Snare',school: 'bloom', lvl: 2, cost: 4, kind: 'control', root: true, rounds: 1, text: 'An enemy cannot move on its next turn, but can still fight. After that nothing can hold it again in this battle.' },
+  spores:   { name: 'Spore Cloud',  school: 'bloom', lvl: 2, cost: 5, kind: 'damage', base: 28, per: 13, text: 'Choke one enemy stack.' },
+  bounty:   { name: 'Second Spring',school: 'bloom', lvl: 3, cost: 7, kind: 'mend', base: 53, per: 21, text: 'A stronger mending, once per stack.' },
+  gust:     { name: 'Fair Wind',    school: 'wind',  lvl: 1, cost: 3, kind: 'buff', stat: 'speed', amt: 2, rounds: 2, text: 'An ally gains 2 speed for 2 rounds.' },
+  dart:     { name: 'Sky Dart',     school: 'wind',  lvl: 1, cost: 3, kind: 'damage', base: 23, per: 9, text: 'Strike one enemy stack.' },
+  keen:     { name: 'Clear Air',    school: 'wind',  lvl: 2, cost: 4, kind: 'buff', stat: 'aim', amt: 0.25, rounds: 2, text: 'An ally deals 25% more ranged damage for 2 rounds.' },
+  chain:    { name: 'Forked Sky',   school: 'wind',  lvl: 3, cost: 7, kind: 'damage', base: 34, per: 16, splash: true, text: 'Strike an enemy, and its neighbours for half. Hits your own troops too.' },
+};
+export const spellDamage = (sp, power) => sp.base + sp.per * power;

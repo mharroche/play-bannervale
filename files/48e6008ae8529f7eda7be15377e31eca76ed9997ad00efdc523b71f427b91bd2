@@ -1,0 +1,21 @@
+import { call } from './call.js';
+// Runs beside the game server on the host's computer: keeps the match in the lobby's list and answers the requests of friends from the local game server.
+/** offer({lobby, game, key, info, onChange}): key = a secret this game keeps for good (its code follows from it), lobby = 'https://…', game = 'http://127.0.0.1:PORT'. Returns {code, update(info), close()} */
+export async function offer({ lobby, game, key, info, onChange = () => {} }) {
+  let ws, code, shut = false, wait = 1000, say; const calls = new Map(), send = (o) => { if (ws?.readyState === 1) ws.send(JSON.stringify(o)); };
+  async function serve(m) {
+    let c = null, off = false; calls.set(m.id, { stop() { off = true; c?.kill(); } });
+    try {
+      if (!/^\/api\/room\//.test(m.path)) throw new Error('path'); c = call(game + m.path, { method: m.method === 'POST' ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'x-forwarded-for': 'guest-' + m.who }, body: m.body || '{}' }); const r = await c.done;
+      send({ id: m.id, status: r.statusCode, type: r.headers['content-type'] || '' }); const d = new TextDecoder(); for await (const b of r) { const t = d.decode(b, { stream: true }); if (t) send({ id: m.id, data: t }); } send({ id: m.id, end: 1 });
+    } catch { if (!off) { send({ id: m.id, status: 502 }); send({ id: m.id, data: '{"error":"The host\'s game did not answer"}', end: 1 }); } } finally { calls.delete(m.id); }
+  }
+  const dial = () => new Promise((ok, no) => {
+    ws = new WebSocket(lobby.replace(/^http/, 'ws') + '/host'); const w = ws; let greeted = false;
+    w.onopen = () => w.send(JSON.stringify({ hello: 1, ...info, key }));
+    w.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch { return; } if (m.code) { greeted = true; wait = 1000; code = m.code; onChange({ up: true, code }); return ok(); } if (m.stop) return calls.get(m.id)?.stop(); if (m.id) serve(m); };
+    w.onclose = (e) => { for (const c of calls.values()) c.stop(); calls.clear(); if (!greeted && !code) return no(new Error(e.reason || 'The lobby cannot be reached')); if (shut) return; onChange({ up: false, code }); say = setTimeout(() => { wait = Math.min(wait * 1.7, 15000); dial().catch(() => {}); }, wait); };
+    w.onerror = () => { /* close follows */ };
+  });
+  await dial(); return { get code() { return code; }, update(i) { Object.assign(info, i); send({ info: i }); }, close() { shut = true; clearTimeout(say); ws?.close(); } };
+}

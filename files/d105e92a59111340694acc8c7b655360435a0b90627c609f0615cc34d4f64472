@@ -1,0 +1,22 @@
+// Animated creatures: one WebP sheet each, loaded when the creature first appears. "x+" is the upgraded creature, kept in x_up.
+import { pic, portrait, clearer, fitted } from '/art.js';
+const lib = new Map(); export const MS = { idle: 1900, walk: 900, attack: 820, shoot: 820, hit: 340, death: 850 };
+export const IMPACT = 0.45;
+/** dwarves: [width, height] beside a human figure */
+const STOUT = [0.92, 0.77], DWARF = /^(miner|crossbow|shieldbearer|runesmith)\+?$/;
+let gate = Promise.resolve(); // sheets are unpacked one after another, since each briefly needs a lot of memory
+/** shrinks a sheet to the size this screen can show: a big battle would otherwise need hundreds of megabytes */
+async function fit(blob, m) {
+  const px = Math.min(screen.width, screen.height * 1.6) * 0.03 * 2.7 * Math.pow((m.m || 1.8) / 1.8, 0.66) * Math.min(2, devicePixelRatio || 1) * 1.15, k = px / m.tall, n = Object.values(m.acts).reduce((q, a) => Math.max(q, a[0] + a[1]), 0), rows = Math.ceil(n / m.cols); if (k > 0.85) return { img: await createImageBitmap(blob), meta: m };
+  const w = Math.max(8, Math.round(m.w * k)), h = Math.max(8, Math.round(m.h * k)); return { img: await createImageBitmap(blob, { resizeWidth: w * m.cols, resizeHeight: h * rows, resizeQuality: 'high' }), meta: { ...m, w, h, foot: [m.foot[0] * w / m.w, m.foot[1] * h / m.h], tall: m.tall * h / m.h } };
+}
+function load(k) { let s = lib.get(k); if (s) return s; s = { ok: false, bad: false }; lib.set(k, s);
+  fetch(`/sprites/${k}.json`).then((r) => (r.ok ? r.json() : Promise.reject(r.status))).then(async (m) => { const b = await (await fetch(`/sprites/${k}.webp`)).blob(), { img, meta } = await (gate = gate.catch(() => {}).then(() => fit(b, m))); const e = clearer(img, /^hero/.test(k) ? 0.014 * meta.tall : 0); if (e !== img) img.close?.(); s.img = e; s.meta = meta; s.ok = true; }).catch((e) => { s.bad = true; if (e !== 404) setTimeout(() => lib.delete(k), 4000); }); return s; }
+export function get(id) { const s = load(id.replace('+', '_up')); if (s.ok) return s; if (s.bad && id.endsWith('+')) { const b = load(id.slice(0, -1)); return b.ok ? b : null; } return null; }
+export const hasAct = (id, a) => !!get(id)?.meta.acts[a];
+/** Draws with the feet at (x, y); height = standing height in pixels. Returns false while the sheet is loading. */
+export function drawUnit(c, id, act, t, x, y, height, flip, alpha = 1) {
+  const s = get(id); if (!s) { const i = pic(portrait(id)); if (i) { const z = height * 1.12 / i.height; c.save(); c.globalAlpha *= alpha; c.translate(x, y); if (flip) c.scale(-1, 1); c.drawImage(i, -i.width * z / 2, -i.height * z * 0.9, i.width * z * 0.9, i.height * z * 0.9); c.restore(); } return !!i; } const { w, h, cols, foot, tall, acts } = s.meta; let a = acts[act], name = act; if (!a) { name = act === 'shoot' && acts.attack ? 'attack' : 'idle'; a = acts[name] || Object.values(acts)[0]; }
+  const loop = name === 'idle' || name === 'walk', [start, n] = a, q = Math.max(0, t) / MS[name], f = loop ? Math.floor((q % 1) * n) : Math.min(n - 1, Math.floor(q * n)), i = start + f, z = height / tall, [sx, sy] = DWARF.test(id) ? STOUT : [1, 1];
+  c.save(); c.globalAlpha *= alpha; c.translate(x, y); if (flip) c.scale(-1, 1); c.imageSmoothingQuality = 'low'; const [k, r] = fitted(s.img, z * c.getTransform().d); c.drawImage(k, (i % cols) * w * r, Math.floor(i / cols) * h * r, w * r, h * r, -foot[0] * z * sx, -foot[1] * z * sy, w * z * sx, h * z * sy); c.restore(); return true;
+}

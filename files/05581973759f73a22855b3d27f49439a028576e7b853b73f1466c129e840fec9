@@ -1,0 +1,30 @@
+// The installed game's own part: it runs beside the game server on a player's computer, offers matches in the lobby and carries the requests for a friend's match
+// to that friend's computer. Only loaded when LOBBY is set; the web version never uses it.
+import fs from 'node:fs'; import path from 'node:path'; import { randomBytes } from 'node:crypto'; import { offer } from './host.js'; import { call } from './call.js';
+const fail = (code, msg) => { throw Object.assign(new Error(msg), { code }); }, text = (s, n) => (typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, n) : '');
+/** desk({lobby, data, port, ver, room}): room(id, token) gives {by, seats, taken, started, over} for a match on this computer, or null when the token is not its host's */
+export function desk({ lobby, data, port, ver = '', room }) {
+  const file = path.join(data, 'desk.json'), now = new Map(); let S = { friends: {}, hosted: {} }; try { S = { ...S, ...JSON.parse(fs.readFileSync(file, 'utf8')) }; } catch { /* first start */ }
+  const keep = () => { try { fs.writeFileSync(file + '.tmp', JSON.stringify(S), { mode: 0o600 }); fs.renameSync(file + '.tmp', file); } catch (e) { console.error('Could not keep the list of friends\' games', e.message); } };
+  const ask = async (p, o = {}) => { let r; try { r = await fetch(lobby + p, { ...o, signal: o.signal || AbortSignal.timeout(25000) }); } catch { fail(502, 'The lobby cannot be reached. Check your internet connection.'); } return r; }; // the lobby may need a few seconds to wake up
+  const info = (h, r) => ({ name: h.name, pass: h.pass, hidden: h.hidden, by: r.by, seats: r.seats, taken: r.taken, started: r.started });
+  async function raise(id, h) {
+    const r = room(id, h.token); if (!r) fail(403, 'Only the host can do that'); const old = now.get(id); if (old) { old.o?.update(info(h, r)); return old; }
+    const n = { up: false, code: null, o: null }; now.set(id, n); try { n.o = await offer({ lobby, game: `http://127.0.0.1:${port}`, key: h.key, info: { ...info(h, r), room: id, ver }, onChange: (c) => Object.assign(n, c) }); } catch (e) { now.delete(id); fail(502, e.message); } if (now.get(id) !== n) n.o.close(); return n;
+  }
+  const lower = (id) => { now.get(id)?.o?.close(); now.delete(id); };
+  const api = {
+    async games() { const r = await ask('/games'); if (!r.ok) fail(502, 'The lobby did not answer'); const mine = new Set([...now.values()].map((n) => n.code)); return { games: (await r.json()).games.filter((g) => !mine.has(g.code)), ver }; },
+    async host(b) { const id = String(b.room), r = room(id, b.token); if (!r) fail(403, 'Only the host can do that'); const h = S.hosted[id] || { key: randomBytes(24).toString('base64url') }; Object.assign(h, { token: b.token, name: text(b.name, 40) || `${r.by}'s match`, pass: text(b.pass, 60), hidden: !!b.hidden, on: true }); S.hosted[id] = h; keep(); const n = await raise(id, h); return { code: n.code, up: n.up }; },
+    async unhost(b) { const id = String(b.room); if (!room(id, b.token)) fail(403, 'Only the host can do that'); if (S.hosted[id]) { S.hosted[id].on = false; keep(); } lower(id); return {}; },
+    async state(b) { const id = String(b.room), h = S.hosted[id], f = S.friends[id]; if (f) return { friend: f.code }; if (!h || !room(id, b.token)) return { hosted: false }; const n = now.get(id); return { hosted: h.on, code: n?.code || null, up: !!n?.up, name: h.name, pass: h.pass, hidden: h.hidden }; },
+    async open(b) { const code = text(b.code, 12).toUpperCase().replace(/[^A-Z0-9]/g, ''), pass = text(b.pass, 60); if (code.length !== 6) fail(400, 'A game code has six letters and numbers'); const r = await ask(`/g/${code}/`, { headers: { 'x-game-pass': encodeURIComponent(pass) } }), j = await r.json().catch(() => ({})); if (!r.ok) fail(r.status, j.error || 'The lobby did not answer'); if (!j.room) fail(401, pass ? 'That is not the right password' : 'This game needs a password'); if (room(j.room)) fail(409, 'You are hosting this game yourself'); if (j.ver !== ver) fail(409, 'You and the host have different versions of the game. Restart the game to update it.'); S.friends[j.room] = { code, pass, at: Date.now() }; const all = Object.entries(S.friends).sort((x, y) => y[1].at - x[1].at); S.friends = Object.fromEntries(all.slice(0, 60)); keep(); return { room: j.room, name: j.name, started: j.started }; },
+  };
+  /** a request for a match on a friend's computer */
+  async function carry(f, q, s, url, body) {
+    const c = call(`${lobby}/g/${f.code}${url.pathname}${url.search}`, { method: q.method === 'POST' ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'x-game-pass': encodeURIComponent(f.pass) }, body }); s.on('close', () => c.kill()); let r; try { r = await c.done; } catch { if (s.destroyed) return; fail(502, 'Your friend\'s game cannot be reached'); }
+    s.writeHead(r.statusCode === 404 && url.pathname.endsWith('/check') ? 503 : r.statusCode, { 'Content-Type': r.headers['content-type'] || 'application/json', 'Cache-Control': 'no-store, no-transform' }); try { for await (const d of r) if (!s.write(d) && s.writableLength > 8 << 20) return s.destroy(); s.end(); } catch { s.destroy(); } // a closed game may open again: the seat is kept
+  }
+  for (const [id, h] of Object.entries(S.hosted)) { const r = room(id, h.token); if (!r || r.over) delete S.hosted[id]; else if (h.on) raise(id, h).catch(() => { /* offered again when the host opens the match */ }); }
+  return { friend: (id) => S.friends[id], carry, api: (fn, b) => (Object.hasOwn(api, fn) ? api[fn](b) : fail(404, 'Not found')), changed(id) { const n = now.get(id), h = S.hosted[id]; if (!n?.o || !h) return; const r = room(id, h.token); if (!r || r.over) return lower(id); const k = JSON.stringify(info(h, r)); if (n.k !== k) { n.k = k; n.o.update(info(h, r)); } }, close() { for (const id of [...now.keys()]) lower(id); } };
+}

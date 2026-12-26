@@ -1,0 +1,147 @@
+// Bannervale server: static files, a small JSON API and server-sent events. Plain Node, no dependencies.
+import http from 'node:http'; import zlib from 'node:zlib'; import fs from 'node:fs'; import path from 'node:path'; import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto'; import { fileURLToPath } from 'node:url';
+import { newGame, act, viewFor, canAct } from '../shared/game.js'; import { mapOpts } from '../shared/map.js'; import { runAIs } from '../shared/adventure-ai.js'; import { openTowns } from '../shared/units.js';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), DATA = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data')), PORT = +(process.env.PORT || 8830), HOST = process.env.HOST || '0.0.0.0';
+const MAX_ROOMS = 200, BATTLE_SECS = +(process.env.BATTLE_SECS || 60), AWAY_MS = +(process.env.AWAY_SECS || 20) * 1000, SUB_MS = +(process.env.SUB_SECS || 120) * 1000, BOOT = Date.now(), PASS = process.env.CREATE_PASS || '', VER = process.env.GAME_VERSION || '';
+fs.mkdirSync(DATA, { recursive: true });
+const rooms = new Map(), streams = new Map(); // streams: room id -> Set of {seat, res}
+const file = (id) => path.join(DATA, id + '.json');
+for (const f of fs.readdirSync(DATA)) if (/^[a-z0-9]{8}\.json$/.test(f)) try { const r = JSON.parse(fs.readFileSync(path.join(DATA, f), 'utf8')); rooms.set(r.id, r); } catch (e) { console.error('Skipping unreadable save', f, e.message); }
+const dirty = new Set();
+function flush() { for (const id of dirty) { dirty.delete(id); const r = rooms.get(id); if (!r) continue; try { fs.writeFileSync(file(id) + '.tmp', JSON.stringify(r)); fs.renameSync(file(id) + '.tmp', file(id)); } catch (e) { dirty.add(id); console.error('Save failed', id, e.message); break; } } }
+setInterval(flush, 1000).unref();
+for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { flush(); process.exit(0); });
+process.parentPort?.on('message', (m) => { if (m.data === 'stop') { flush(); process.exit(0); } }); // the installed game's launcher
+process.on('uncaughtException', (e) => { console.error('Stopping after an unexpected error', e); flush(); process.exit(1); });
+const save = (r) => { r.touched = Date.now(); dirty.add(r.id); };
+const fail = (code, msg) => { throw Object.assign(new Error(msg), { code }); };
+const text = (s, max, dflt = '') => (typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max) : '') || dflt;
+const newId = () => { const a = 'abcdefghjkmnpqrstuvwxyz23456789'; return Array.from({ length: 8 }, () => a[randomInt(a.length)]).join(''); };
+const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a.padEnd(64).slice(0, 64)), Buffer.from(b.padEnd(64).slice(0, 64)));
+const seatOf = (r, token) => { const i = r.seats.findIndex((s) => s.token && same(s.token, token)); return i < 0 ? fail(403, 'This link is not for a seat in this match') : i; };
+const left = new Map(), awayFor = (r, p) => Date.now() - (left.get(r.id + ':' + p) || BOOT); // when each seat was last seen; after a restart everyone gets time to come back
+const online = (r) => (p) => [...(streams.get(r.id) || [])].some((c) => c.seat === p);
+/** a whisper is for its two people only */
+const hears = (seat) => (m) => m.to === undefined || m.p === seat || m.to === seat;
+const lobby = (r, seat) => ({ id: r.id, now: Date.now(), started: !!r.g, host: 0, points: r.points, solo: !!r.solo, fill: r.fill !== false, map: mapOpts(r.map), timer: r.timer, deadline: r.deadline || null, chat: r.chat.filter(hears(seat)), seats: r.seats.map((s, i) => ({ name: s.name, faction: s.faction, team: s.team, ai: s.ai, open: !s.token && !s.ai, sub: !!s.sub, online: online(r)(i) })) });
+/** when the 60 seconds of a fight between people run out, or null when nobody is being kept waiting */
+const clocked = (r, b) => { const p = actor(b); return p !== null && b.players.every((q) => q !== null && !r.g.players[q].ai) && first(r, p) === b ? b.since + BATTLE_SECS * 1000 : null; };
+const actor = (b) => { const s = b.b.stacks[b.b.active]; return s ? b.ctl[s.side] ?? null : null; }, first = (r, p) => r.g.battles.find((b) => b.ctl.includes(p));
+const write = (c, m) => { if (c.res.writableEnded || c.res.destroyed) return; try { c.res.write(`data: ${JSON.stringify(m)}\n\n`); } catch { /* closed */ } };
+let told = 0; const guests = () => { if (!process.parentPort) return; const n = [...rooms.values()].filter((r) => !r.solo && !(r.g && r.g.winner !== null)).reduce((k, r) => k + r.seats.filter((q, i) => i && q.token && online(r)(i)).length, 0); if (n !== told) process.parentPort.postMessage({ guests: told = n }); };
+function push(r, ev = []) {
+  guests();
+  for (const c of streams.get(r.id) || []) write(c, { lobby: lobby(r, c.seat), you: c.seat, view: r.g ? viewFor(r.g, c.seat) : null, ends: r.g ? Object.fromEntries(r.g.battles.filter((b) => b.players.includes(c.seat)).map((b) => [b.id, clocked(r, b)])) : {}, ev: ev.filter((e) => (e.players ? e.players.includes(c.seat) : e.p === undefined || e.p === c.seat)) });
+}
+function after(r, ev) { // let computer seats play, then tell everyone
+  const day = r.lastDay; ev.push(...runAIs(r.g, { online: online(r) }));
+  if (r.g.day !== day) { r.lastDay = r.g.day; r.deadline = r.timer ? Date.now() + r.timer * 60000 : null; }
+  const turn = r.g.order.find((q) => !r.g.done[q]) ?? null; if (turn !== (r.lastTurn ?? null)) { r.lastTurn = turn; if (r.timer && turn !== null) r.deadline = Math.max(r.deadline || 0, Date.now() + r.timer * 60000); } // whoever had to wait gets the full time too
+  for (const b of r.g.battles) { const k = b.b.round + ':' + b.b.active + ':' + b.b.stacks.map((s) => s.n).join(); if (b.key !== k) { b.key = k; b.since = Date.now(); } }
+  for (const l of r.g.log) l.at ??= Date.now();
+  save(r); push(r, ev);
+}
+/** hands every open battle of one player to the computer and accepts the result */
+const settle = (r, p, go) => { for (const b of r.g.battles.filter((x) => x.players.includes(p))) { if (b.ctl.includes(p)) go(p, { type: 'battle', id: b.id, do: 'auto' }); if (b.review) go(p, { type: 'battle', id: b.id, do: 'accept' }); } };
+setInterval(() => { // clocks
+  const now = Date.now();
+  for (const r of rooms.values()) {
+    if (!r.g || r.g.winner !== null) continue; const on = online(r), ctx = { online: on }; const ev = []; let hit = false;
+    const go = (p, a) => { try { ev.push(...act(r.g, p, a, ctx)); hit = true; } catch { /* no longer valid */ } };
+    try {
+      for (const b of r.g.battles.slice()) { // only battles that keep another person waiting are on a clock
+        const p = actor(b); if (p === null || !b.since) continue; const others = r.g.players.some((q, i) => i !== p && !q.ai && !q.out), attacked = b.players[1] === p;
+        if (others && (attacked || b.players.every((q) => q !== null && !r.g.players[q].ai)) && !on(p) && awayFor(r, p) > AWAY_MS) go(p, { type: 'battle', id: b.id, do: 'auto' });
+        else if (first(r, p) !== b) b.since = now; else if (clocked(r, b) !== null && now > clocked(r, b)) go(p, { type: 'battle', id: b.id, do: 'nudge' });
+      }
+      if (r.deadline && now > r.deadline) { // time is up for everyone who could act; those who were waiting for a neighbour get their own time
+        const d = r.g.day, can = r.g.players.map((q, p) => !q.ai && canAct(r.g, p)); r.g.players.forEach((q, p) => { if (!q.ai) settle(r, p, go); });
+        can.forEach((c, p) => { if (c && r.g.day === d && canAct(r.g, p)) go(p, { type: 'end' }); }); if (r.g.day === d) r.deadline = now + (r.g.players.some((q, p) => !q.ai && !q.out && !r.g.done[p]) ? r.timer * 60000 : 5000);
+      }
+      if (hit || (r.g.players.some((q, i) => q.ai && canAct(r.g, i) && !r.g.battles.some((b) => b.players.includes(i))))) after(r, ev);
+    } catch (e) { console.error('clock', r.id, e); }
+  }
+}, 1000).unref();
+setInterval(() => { for (const set of streams.values()) for (const c of set) if (!c.res.writableEnded) try { c.res.write(': hi\n\n'); } catch { /* closed */ } }, 20000).unref();
+
+const MAX_SOLO = 120, SOLO_HOUR = +(process.env.SOLO_HOUR || 12), alone = new Map(); setInterval(() => alone.clear(), 36e5).unref(); // matches for one player, by address
+const emptySeat = (r, i) => ({ name: r.solo ? `Regent ${i + 1}` : `Rival ${i}`, faction: null, team: i, ai: r.solo, token: null });
+/** leaves out some seats before the start; the others move up, with their connections and messages */
+function keep(r, yes) {
+  const old = r.seats, to = new Map(); r.seats = old.filter(yes); old.forEach((s, i) => to.set(i, r.seats.indexOf(s))); for (const c of streams.get(r.id) || []) c.seat = to.get(c.seat); r.seats.forEach((s, i) => { if (!s.token) s.name = s.ai ? `Regent ${i + 1}` : `Rival ${i}`; });
+  r.chat = r.chat.filter((m) => m.to === undefined || (to.get(m.p) >= 0 && to.get(m.to) >= 0)); for (const m of r.chat) { m.p = to.get(m.p) ?? -1; if (m.to !== undefined) m.to = to.get(m.to); }
+}
+const api = {
+  create(_, b, who) {
+    const solo = b.solo === true; if (!solo && PASS && !same(b.pass, PASS)) fail(403, 'That is not the right password');
+    if (solo) { // anyone may play alone against the computer, within reason
+      const n = (alone.get(who) || 0) + 1; if (n > SOLO_HOUR) fail(429, 'You have started many matches. Try again in an hour.'); const all = [...rooms.values()].filter((r) => r.solo);
+      if (all.length >= MAX_SOLO) { const old = all.filter((r) => Date.now() - r.touched > 2 * 864e5).sort((x, y) => x.touched - y.touched)[0]; if (!old) fail(503, 'Too many people are playing alone right now. Try again later.'); rooms.delete(old.id); fs.rmSync(file(old.id), { force: true }); } alone.set(who, n);
+    }
+    if (rooms.size >= MAX_ROOMS) { const old = [...rooms.values()].filter((r) => Date.now() - (r.touched || 0) > (!r.g || r.g.winner !== null ? 7 : 60) * 864e5).sort((x, y) => x.touched - y.touched)[0]; if (!old) fail(503, 'Too many matches on this server'); rooms.delete(old.id); fs.rmSync(file(old.id), { force: true }); }
+    const n = [2, 3, 4, 5, 6].includes(b.seats) ? b.seats : 2, r = { id: newId(), solo, fill: true, seats: [], points: null, map: mapOpts(b.map), timer: [0, 3, 5, 10, 1440].includes(b.timer) ? b.timer : 0, chat: [], g: null };
+    for (let i = 0; i < n; i++) r.seats.push(emptySeat(r, i));
+    const token = randomBytes(18).toString('base64url'); Object.assign(r.seats[0], { name: text(b.name, 20, 'Host'), token, ai: false }); rooms.set(r.id, r); save(r); return { room: r.id, token, seat: 0 };
+  },
+  join(r, b) { if (r.solo) fail(403, 'This match is for one player'); if (r.g) fail(409, 'This match has started. Use your own seat link to return.'); const s = r.seats.find((q) => !q.token && !q.ai); if (!s) fail(409, 'This match is full'); s.token = randomBytes(18).toString('base64url'); s.name = text(b.name, 20, 'Guest'); save(r); push(r); return { room: r.id, token: s.token, seat: r.seats.indexOf(s) }; },
+  lobby(r, b) {
+    const me = seatOf(r, b.token); if (r.g) fail(409, 'The match has started'); const i = Number.isInteger(b.seat) ? b.seat : me, s = r.seats[i]; if (!s || (i !== me && me !== 0)) fail(403, 'Only the host can change that seat');
+    if (b.faction !== undefined) s.faction = openTowns().includes(b.faction) ? b.faction : null; if (Number.isInteger(b.team) && b.team >= 0 && b.team < 6) s.team = b.team; if (i === me && b.name) s.name = text(b.name, 20, s.name);
+    if (me === 0 && b.fill !== undefined) r.fill = !!b.fill; if (me === 0 && b.add && r.seats.length < 6) { const used = r.seats.map((q) => q.team); r.seats.push(emptySeat(r, r.seats.length)); r.seats.at(-1).team = [0, 1, 2, 3, 4, 5].find((t) => !used.includes(t)) ?? 5; }
+    if (me === 0 && b.drop && i !== 0 && !s.token) { if (r.seats.length < 3) fail(400, 'A match needs at least two seats'); keep(r, (q) => q !== s); save(r); push(r); return {}; }
+    if (r.solo && (b.kick || b.ai === false)) fail(403, 'This match is for one player');
+    if (b.ai !== undefined && i !== 0 && !s.token) { s.ai = !!b.ai; s.name = s.ai ? `Regent ${i + 1}` : `Rival ${i}`; } if (b.kick && me === 0 && i !== 0) { s.token = null; s.name = `Rival ${i}`; r.chat = r.chat.filter((m) => m.to === undefined || (m.p !== i && m.to !== i)); for (const c of [...(streams.get(r.id) || [])]) if (c.seat === i) { streams.get(r.id).delete(c); c.res.end(); } } save(r); push(r); return {};
+  },
+  start(r, b) { if (seatOf(r, b.token) !== 0) fail(403, 'Only the host can start'); if (r.g) fail(409, 'Already started'); const there = (s) => s.token || s.ai; if (r.fill === false) { if (r.seats.filter(there).length < 2) fail(400, 'Nobody else is here yet. Wait for a friend or add a computer rival.'); if (new Set(r.seats.filter(there).map((s) => s.team)).size < 2) fail(400, 'Put players on at least two teams'); keep(r, there); } else r.seats.forEach((s, i) => { if (!there(s)) { s.ai = true; s.name = `Regent ${i + 1}`; } }); if (new Set(r.seats.map((s) => s.team)).size < 2) fail(400, 'Put players on at least two teams'); r.g = newGame({ seed: randomInt(1, 2 ** 31 - 1), seats: r.seats.map((s) => ({ name: s.name, faction: s.faction, team: s.team, ai: s.ai })), points: r.points, map: r.map }); r.lastDay = 0; after(r, []); return {}; },
+  act(r, b) { const p = seatOf(r, b.token); if (!r.g) fail(409, 'The match has not started'); if (!b.a || typeof b.a !== 'object') fail(400, 'Bad action'); let ev; const snap = JSON.stringify(r.g); try { ev = act(r.g, p, b.a, { online: online(r) }); } catch (e) { r.g = JSON.parse(snap); if (e.constructor !== Error) console.error('act', r.id, b.a.type, e); fail(400, e.constructor === Error ? e.message : 'That did not work'); } after(r, ev); return {}; },
+  /** the computer plays for someone who has left, until they come back */
+  sub(r, b) {
+    const me = seatOf(r, b.token), i = b.seat, on = online(r); if (!r.g || r.g.winner !== null) fail(409, 'No match is being played'); if (me !== 0 && on(0)) fail(403, 'Only the host can do that');
+    if (!Number.isInteger(i) || !r.seats[i] || i === me || r.g.players[i].ai || r.g.players[i].out) fail(400, 'That seat does not need it'); if (on(i) || awayFor(r, i) < SUB_MS) fail(409, `${r.seats[i].name} was here a moment ago. Give them two minutes.`);
+    const ev = []; settle(r, i, (p, a) => { try { ev.push(...act(r.g, p, a, { online: on })); } catch { /* already over */ } }); r.seats[i].sub = r.seats[i].ai = r.g.players[i].ai = true; ev.push({ t: 'news', text: `The computer plays for ${r.seats[i].name} until they return.` }); after(r, ev); return {};
+  },
+  /** says something to everyone, or whispers it to one seat */
+  chat(r, b) {
+    const p = seatOf(r, b.token), t = text(b.text, 300), m = { p, name: r.seats[p].name, t, at: Date.now() }; if (!t) return {};
+    if (b.to !== undefined && b.to !== null) { if (!Number.isInteger(b.to) || b.to === p || !r.seats[b.to]?.token) fail(400, 'Nobody there can read a whisper'); m.to = b.to; }
+    m.at = Math.max(m.at, (r.chat.at(-1)?.at || 0) + 1); r.chat.push(m); const kind = r.chat.filter((q) => (q.to === undefined) === (m.to === undefined)); if (kind.length > 80) r.chat.splice(r.chat.indexOf(kind[0]), 1); save(r); push(r); return {};
+  },
+};
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.mp3': 'audio/mpeg' };
+const LONG = new Set(['.webp', '.woff2', '.mp3']), packed = new Map(); // text files are kept compressed in memory, pictures are streamed
+/** the visitor's address; behind the local tunnel it is in the forwarded header */
+const addr = (q) => { const a = q.socket.remoteAddress || '', f = q.headers['x-forwarded-for']; return f && /^(::ffff:)?127\.|^::1$/.test(a) ? String(f).split(',').at(-1).trim().slice(0, 60) : a; };
+const hits = new Map(); setInterval(() => hits.clear(), 10000).unref();
+const onlyPost = (q) => { if (q.method !== 'POST') fail(405, 'Use POST'); if (!/^application\/json/.test(q.headers['content-type'] || '')) fail(415, 'Send JSON'); };
+const body = async (q) => { onlyPost(q); let raw = ''; for await (const d of q) { raw += d; if (raw.length > 8192) fail(413, 'Too large'); } let b; try { b = JSON.parse(raw || '{}'); } catch { fail(400, 'Bad JSON'); } if (!b || typeof b !== 'object') fail(400, 'Bad request'); return b; };
+/** the installed game hosts and joins matches through a lobby; the web version has none */
+const desk = process.env.LOBBY ? (await import('../match/desk.js')).desk({ lobby: process.env.LOBBY.replace(/\/$/, ''), data: DATA, port: PORT, ver: VER, room(id, token) { const r = rooms.get(id); if (!r || r.solo || (token !== undefined && !(typeof token === 'string' && r.seats[0].token && same(token, r.seats[0].token)))) return null; return { by: r.seats[0].name, seats: r.seats.length, taken: r.seats.filter((s) => s.token || s.ai).length, started: !!r.g, over: !!r.g && r.g.winner !== null }; } }) : null;
+const server = http.createServer(async (q, s) => {
+  s.setHeader('X-Content-Type-Options', 'nosniff'); s.setHeader('Referrer-Policy', 'no-referrer'); s.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'self'");
+  const json = (c, o) => { s.writeHead(c, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); s.end(JSON.stringify(o)); };
+  try {
+    const url = new URL(q.url, 'http://x'), m = url.pathname.match(/^\/api\/(create|(?:room\/([a-z0-9]{8})\/(join|lobby|start|act|sub|chat|events|check)))$/);
+    if (url.pathname === '/health') return json(200, { ok: true, rooms: rooms.size });
+    if (url.pathname === '/api/info') return json(200, { pass: !!PASS, ...(desk ? { desk: true, ver: VER } : {}) });
+    const dm = desk && url.pathname.match(/^\/api\/desk\/([a-z]+)$/), far = desk && m?.[2] && !rooms.has(m[2]) ? desk.friend(m[2]) : null;
+    if (desk && url.pathname.startsWith('/api/') && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(q.headers.host || '')) fail(403, 'Only from this computer');
+    if (dm) return json(200, await desk.api(dm[1], await body(q))); if (far) return await desk.carry(far, q, s, url, q.method === 'POST' ? JSON.stringify(await body(q)) : '');
+    if (m) {
+      const r = m[2] ? rooms.get(m[2]) || fail(404, 'No such match') : null, fn = m[3] || 'create';
+      if (fn === 'check') { seatOf(r, url.searchParams.get('token')); return json(200, { ok: true }); }
+      if (fn === 'events') {
+        if (q.method !== 'GET') fail(405, 'Use GET'); const seat = seatOf(r, url.searchParams.get('token')); s.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' });
+        const c = { seat, res: s }, set = streams.get(r.id) || new Set(); streams.set(r.id, set); set.add(c); if (r.seats[seat].sub && r.g) { r.seats[seat].sub = r.seats[seat].ai = r.g.players[seat].ai = false; save(r); } s.on('error', () => { /* the visitor is gone; close follows */ }); q.on('close', () => { set.delete(c); left.set(r.id + ':' + seat, Date.now()); if (!set.size) streams.delete(r.id); push(r); }); push(r); return;
+      }
+            onlyPost(q); const who = addr(q) + (fn === 'create' ? 'c' : ''), n = (hits.get(who) || 0) + 1; hits.set(who, n); if (n > (fn === 'create' ? 10 : 400)) fail(429, 'Slow down a little');
+      const b = await body(q), out = api[fn](r, b, addr(q)); if (r) desk?.changed(r.id); return json(200, out);
+    }
+    if (q.method !== 'GET' && q.method !== 'HEAD') fail(405, 'Use GET');
+    let p; try { p = decodeURIComponent(url.pathname); } catch { fail(400, 'Bad path'); } if (p === '/') p = '/index.html'; const base = p.startsWith('/shared/') ? path.join(ROOT, 'shared') : path.join(ROOT, 'client'), f = path.resolve(base, '.' + (p.startsWith('/shared/') ? p.slice(7) : p));
+    if (!f.startsWith(base + path.sep) || !TYPES[path.extname(f)] ) fail(404, 'Not found'); let st; try { st = fs.statSync(f); } catch { fail(404, 'Not found'); } if (!st.isFile()) fail(404, 'Not found');
+    const ext = path.extname(f), tag = `"${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}"`, h = { 'Content-Type': TYPES[ext], ETag: tag, 'Cache-Control': LONG.has(ext) ? 'public, max-age=86400' : 'no-cache' }; if (q.headers['if-none-match'] === tag) { s.writeHead(304, h); return s.end(); }
+    if (LONG.has(ext)) { s.writeHead(200, { ...h, 'Content-Length': st.size }); if (q.method === 'HEAD') return s.end(); return fs.createReadStream(f).on('error', () => s.destroy()).pipe(s); }
+    h.Vary = 'Accept-Encoding'; const zip = /\bgzip\b/.test(q.headers['accept-encoding'] || ''); if (!zip) { s.writeHead(200, h); return s.end(q.method === 'HEAD' ? '' : fs.readFileSync(f)); } let e = packed.get(f); if (e?.tag !== tag) { e = { tag, z: zlib.gzipSync(fs.readFileSync(f)) }; packed.set(f, e); } s.writeHead(200, { ...h, 'Content-Encoding': 'gzip', 'Content-Length': e.z.length }); s.end(q.method === 'HEAD' ? '' : e.z);
+  } catch (e) { if (!e.code || typeof e.code !== 'number') console.error(e); if (s.headersSent) s.end(); else json(typeof e.code === 'number' ? e.code : 500, { error: typeof e.code === 'number' ? e.message : 'Server error' }); }
+});
+server.listen(PORT, HOST, () => console.log(`Bannervale is running on http://localhost:${PORT}`));

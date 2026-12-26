@@ -1,0 +1,9 @@
+// One request over plain node:http(s), with an explicit end. fetch() is not used for the long streams: a cancelled fetch sometimes keeps its connection open, and
+// the host would then believe that a friend who has left is still there.
+import http from 'node:http'; import https from 'node:https';
+/** call(url, {method, headers, body, wait}) -> {done: promise of the response stream, kill()} ; wait = ms until the answer has to begin */
+export function call(url, { method = 'GET', headers = {}, body, wait = 30000 } = {}) {
+  const u = new URL(url), data = method === 'GET' ? null : Buffer.from(body || ''); let q; const done = new Promise((ok, no) => {
+    q = (u.protocol === 'https:' ? https : http).request(u, { method, agent: false, headers: { ...headers, ...(data ? { 'Content-Length': data.length } : {}) } }, (r) => { clearTimeout(late); q.setTimeout(0); ok(r); }); const late = setTimeout(() => q.destroy(new Error('No answer')), wait); q.on('error', (e) => { clearTimeout(late); no(e); }); q.on('close', () => { clearTimeout(late); no(new Error('closed')); }); q.setNoDelay(true); q.end(data);
+  }); done.catch(() => { /* whoever waits for it hears of it */ }); return { done, kill: () => q.destroy() };
+}

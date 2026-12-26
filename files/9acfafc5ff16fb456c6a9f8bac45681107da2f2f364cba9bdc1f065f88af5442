@@ -1,0 +1,32 @@
+// Pictures of the world: rendered cut-outs, ground textures, battlefields, towns and creature portraits. Everything loads only when it is first needed.
+export const PCOL = ['#c8443c', '#3f7fc4', '#57a045', '#b765c4', '#e0a030', '#2aa79c'];
+export let index = { world: {}, ground: {}, field: {}, vista: {}, town: {} };
+export const ready = fetch('/art/index.json').then((r) => r.json()).then((j) => { index = { ...index, ...j }; }).catch(() => { /* plain shapes until it loads */ });
+/** Browsers keep pictures for a day: raise this number whenever the pictures in client/art change (also in style.css, title.webp), so nobody sees old ones. */
+export const V = '?v=5';
+const lib = new Map();
+export function pic(path, then) { if (path.startsWith('/art/') && !path.includes('?')) path += V; let e = lib.get(path); if (!e) { const i = new Image(); e = { i, ok: false, w: [] }; lib.set(path, e); i.onload = () => { e.ok = true; e.w.splice(0).forEach((f) => f(i)); }; i.onerror = () => setTimeout(() => lib.delete(path), 5000); i.src = path; } if (e.ok) then?.(e.i); else if (then) e.w.push(then); return e.ok ? e.i : null; }
+export const world = (n, then) => pic(`/art/world/${n}.webp`, then);
+export const portrait = (id) => `/portraits/${id.replace('+', '_up')}.webp`;
+// how many pixels one metre of each thing takes on the map
+const PPM = { town: 15.5, mine: 27, lair: 27, pile: 34, chest: 34, relic: 27, shrine: 25, camp: 23, stone: 27, tree: 27, mount: 20, hill: 22, reeds: 26, rock: 26, flora: 26, wall: 1, cracked: 1, gate: 1, rubble: 1 };
+/** draws a world cut-out standing with its foot at (x, y); k scales it, ppm overrides the usual size */
+export function put(c, name, x, y, k = 1, ppm = PPM[name.split('_')[0]]) { const m = index.world[name], i = world(name); if (!m || !i) return false; const [w, h, ax, ay, p] = m, z = (ppm / p) * k; c.drawImage(i, x - ax * z, y - ay * z, w * z, h * z); return true; }
+const mk = (w, h) => { const k = document.createElement('canvas'); k.width = Math.max(1, Math.round(w)); k.height = Math.max(1, Math.round(h)); return k; };
+const RING = Array.from({ length: 8 }, (_, i) => [Math.cos(i * Math.PI / 4), Math.sin(i * Math.PI / 4)]);
+/** Helps a figure to be seen without changing its look: very dark ones are lifted a little, and r > 0 adds a soft, half-transparent dark rim. */
+export function clearer(img, r = 0) {
+  const w = img.width, h = img.height, tiny = mk(48, 48), q = tiny.getContext('2d', { willReadFrequently: true }); q.drawImage(img, 0, 0, 48, 48); const d = q.getImageData(0, 0, 48, 48).data; let sum = 0, n = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 200) { sum += 0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2]; n++; }
+  const up = n ? Math.max(1, Math.min(1.2, 82 / Math.max(20, sum / n))) : 1; if (up < 1.03 && !r) return img; const body = mk(w, h), b = body.getContext('2d'); b.drawImage(img, 0, 0); if (up > 1) { const g = Math.round(255 * (1 - 1 / up)); b.globalCompositeOperation = 'color-dodge'; b.fillStyle = `rgb(${g},${g},${g})`; b.fillRect(0, 0, w, h); b.globalCompositeOperation = 'destination-in'; b.drawImage(img, 0, 0); } if (!r) return body;
+  const sil = mk(w, h), s = sil.getContext('2d'); for (const [x, y] of RING) s.drawImage(img, x * r, y * r); s.globalCompositeOperation = 'source-in'; s.fillStyle = '#1c100a'; s.fillRect(0, 0, w, h); const out = mk(w, h), o = out.getContext('2d'); o.globalAlpha = 0.55; o.drawImage(sil, 0, 0); o.globalAlpha = 1; o.drawImage(body, 0, 0); body.width = sil.width = 1; return out;
+}
+const sized = new WeakMap();
+/** A copy of a sheet close to the size it is shown at (z = screen pixels for one of its own), and how much smaller it is. Browsers rebuild the reduced versions of a canvas for every frame, which is the slowest thing a page can ask of them, so it is done once here and drawn with imageSmoothingQuality 'low'. */
+export function fitted(src, z) { if (!(z > 0) || z > 0.55) return [src, 1]; const n = Math.max(-4, Math.ceil(Math.log2(z) + 0.1)); let all = sized.get(src); if (!all) sized.set(src, (all = {})); if (!all[n]) { const r = 2 ** n, k = mk(src.width * r, src.height * r), c = k.getContext('2d'); c.imageSmoothingQuality = 'high'; c.drawImage(src, 0, 0, k.width, k.height); all[n] = [k, r]; } return all[n]; }
+const cuts = new Map();
+/** the same, kept for pictures that are drawn again and again */
+export const cut = (key, img, r) => { let k = cuts.get(key); if (!k) { k = clearer(img, r); cuts.set(key, k); } return k; };
+/** a picture with its fine grain softened, so that figures on it are easier to see; calm = how much, light = how much brighter */
+export function calmed(img, much, light = 0) { const k = mk(img.width, img.height), c = k.getContext('2d'), t = mk(img.width / 40, img.height / 40); t.getContext('2d').imageSmoothingQuality = 'high'; t.getContext('2d').drawImage(img, 0, 0, t.width, t.height); c.drawImage(img, 0, 0); c.imageSmoothingQuality = 'high'; c.globalAlpha = much; c.drawImage(t, 0, 0, k.width, k.height); c.globalAlpha = 1; if (light) { const g = Math.round(255 * light); c.globalCompositeOperation = 'color-dodge'; c.fillStyle = `rgb(${g},${g},${Math.round(g * 0.75)})`; c.fillRect(0, 0, k.width, k.height); } return k; }
+export const nameOf = (o) => (o.type === 'town' ? `town_${o.faction}` : o.type === 'mine' ? `mine_${o.res}` : o.type === 'pile' ? `pile_${o.res}` : o.type === 'lair' ? `lair_${o.boss}` : o.type);
+export const RESPIC = { gold: 'pile_gold', wood: 'pile_wood', stone: 'pile_stone', aether: 'pile_aether' };

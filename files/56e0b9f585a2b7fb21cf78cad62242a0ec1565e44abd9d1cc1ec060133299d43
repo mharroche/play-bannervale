@@ -1,0 +1,130 @@
+// Living towns: fire, lava, portals, falling water, spirits, waving flags, and creatures that fly or stroll past. Everything here is left out on slow machines.
+import { clearer, fitted, pic } from '/art.js'; import { pace, lamp } from '/ambience.js'; import { burst, calm, step } from '/fx.js'; import { factionUnits } from '/shared/units.js';
+const R = (a, b) => a + Math.random() * (b - a), mk = (w, h) => { const k = document.createElement('canvas'); k.width = w; k.height = h; return k; }, sm = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+export const still = () => pace.lean || calm();
+/** smooth noise that repeats every px by py cells */
+const hash = (x, y, s) => { const v = Math.sin(x * 127.1 + y * 311.7 + s * 74.7) * 43758.5453; return v - Math.floor(v); }, md = (a, b) => ((a % b) + b) % b;
+const noise = (x, y, px, py, s) => { const a = Math.floor(x), b = Math.floor(y), f = sm(0, 1, x - a), g = sm(0, 1, y - b), h = (i, j) => hash(md(i, px), md(j, py), s); return (h(a, b) * (1 - f) + h(a + 1, b) * f) * (1 - g) + (h(a, b + 1) * (1 - f) + h(a + 1, b + 1) * f) * g; };
+// ---- fire: a looping book of 24 flames, painted once for each colour
+const TONE = { fire: [[170, 28, 2], [240, 96, 12], [255, 184, 48], [255, 246, 200]], ghost: [[0, 70, 36], [18, 176, 92], [116, 250, 160], [236, 255, 242]], violet: [[70, 0, 96], [176, 40, 214], [240, 130, 250], [255, 236, 255]] }, NF = 24, FW = 64, FH = 96, books = {};
+function book(tone) {
+  if (books[tone]) return books[tone]; const k = mk(FW * NF, FH), c = k.getContext('2d'), d = c.createImageData(FW * NF, FH), P = TONE[tone];
+  for (let n = 0; n < NF; n++) for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) {
+    const v = 1 - (y + 0.5) / FH, t = n / NF, a = noise(x / 26, y / 24 + t * 4, 64, 4, 1), b = noise(x / 11, y / 13 + t * 8, 64, 8, 2), u = (x + 0.5) / FW * 2 - 1 + (a - 0.5) * v * 1.25, w = 0.6 * (1 - v) ** 0.8 * (0.5 + 1.35 * Math.sqrt(v)); let f = (1 - Math.abs(u) / Math.max(0.01, w)) * 1.25 - (b * 0.75 + a * 0.35) * v * 1.05; f *= sm(0, 0.05, v); if (f <= 0) continue;
+    const q = Math.min(2.999, f * 2.9), i = Math.floor(q), e = q - i, o = (y * FW * NF + n * FW + x) * 4; for (let z = 0; z < 3; z++) d.data[o + z] = P[i][z] + (P[i + 1][z] - P[i][z]) * e; d.data[o + 3] = 255 * sm(0, 0.3, f);
+  }
+  c.putImageData(d, 0, 0); return (books[tone] = k);
+}
+/** a flame that stands on (x, y) */
+export function flame(c, x, y, h, now, seed = 0, tone = 'fire') { const b = book(tone), n = Math.floor(now / 44 + seed * 7.3) % NF, w = h * 0.82, flip = Math.floor(seed) % 2; c.save(); c.translate(x, y); if (flip) c.scale(-1, 1); c.imageSmoothingQuality = 'low'; c.drawImage(b, n * FW, 0, FW, FH, -w / 2, -h, w, h); c.restore(); }
+// ---- moving light inside painted lava, windows, doors and water: a texture that slides behind a mask cut from the picture
+const TS = 128, tex = {};
+function texture(kind) {
+  if (tex[kind]) return tex[kind]; const k = mk(TS, TS), c = k.getContext('2d'), d = c.createImageData(TS, TS), [hot, dark] = { lava: [[255, 240, 160], [120, 16, 0]], gold: [[255, 252, 214], [226, 110, 10]], ghost: [[236, 255, 236], [0, 92, 48]], arcane: [[255, 255, 255], [30, 110, 224]], violet: [[255, 240, 255], [120, 20, 170]], water: [[255, 255, 255], [40, 120, 160]] }[kind];
+  for (let y = 0; y < TS; y++) for (let x = 0; x < TS; x++) { const v = kind === 'water' ? noise(x / 4, y / 32, 32, 4, 5) * 0.7 + noise(x / 8, y / 16, 16, 8, 6) * 0.3 : noise(x / 32, y / 32, 4, 4, 3) * 0.5 + noise(x / 16, y / 16, 8, 8, 4) * 0.32 + noise(x / 8, y / 8, 16, 16, 7) * 0.18, o = (y * TS + x) * 4, up = v > 0.5, a = up ? sm(0.52, 0.74, v) * 0.9 : (1 - sm(0.26, 0.47, v)) * (kind === 'lava' ? 0.62 : 0.4), q = up ? hot : dark; d.data[o] = q[0]; d.data[o + 1] = q[1]; d.data[o + 2] = q[2]; d.data[o + 3] = 255 * a; }
+  c.putImageData(d, 0, 0); return (tex[kind] = k);
+}
+let whirl = null;
+function spiral() { if (whirl) return whirl; const S = 192, k = mk(S, S), c = k.getContext('2d'), d = c.createImageData(S, S); for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { const a = (x - S / 2) / (S / 2), b = (y - S / 2) / (S / 2), r = Math.hypot(a, b); if (r > 1) continue; const t = Math.atan2(b, a), v = Math.sin(t * 3 + Math.log(r + 0.05) * 7) * 0.5 + 0.5, o = (y * S + x) * 4, core = sm(0.34, 0, r), up = v > 0.5 || core > 0.4; const q = up ? [255, 238, 160] : [110, 10, 0]; d.data[o] = q[0]; d.data[o + 1] = q[1]; d.data[o + 2] = q[2]; d.data[o + 3] = 255 * Math.max(core, up ? sm(0.55, 1, v) * 0.75 : sm(0.45, 0, v) * 0.7 * (0.35 + r * 0.65)); } c.putImageData(d, 0, 0); return (whirl = k); }
+const LIT = { lava: (r, g, b) => r > 196 && g > 66 && g < 236 && b < 130 && r - b > 125, gold: (r, g, b) => r > 215 && g > 150 && b < 170 && r - b > 85, ghost: (r, g, b) => g > 160 && g - r > 60 && g - b > 30, arcane: (r, g, b) => b > 200 && b - r > 60 && g > 180, violet: (r, g, b) => r > 205 && b > 205 && r - g > 45 && b - g > 45, water: (r, g, b) => b > 95 && b - r > 18 && g - r > 8 };
+const masks = new WeakMap(); let busy = 0;
+/** where the picture shines: [canvas, x, y, w, h] in shares of the picture, or null when nothing does */
+function mask(img, kind, part, id) {
+  let all = masks.get(img); if (!all) masks.set(img, (all = {})); if (id in all) return all[id]; if (performance.now() - busy < 60) return null; busy = performance.now(); // one at a time, so opening a town stays smooth
+  const [a, b, w, h] = part || [0, 0, 1, 1], X = Math.floor(a * img.width), Y = Math.floor(b * img.height), W = Math.max(1, Math.min(img.width - X, Math.ceil(w * img.width))), H = Math.max(1, Math.min(img.height - Y, Math.ceil(h * img.height))), k = mk(W, H), c = k.getContext('2d', { willReadFrequently: true }); c.drawImage(img, X, Y, W, H, 0, 0, W, H); const d = c.getImageData(0, 0, W, H), p = d.data, t = LIT[kind]; let x0 = W, x1 = -1, y0 = H, y1 = -1, n = 0;
+  for (let i = 0; i < p.length; i += 4) { const on = p[i + 3] > 120 && t(p[i], p[i + 1], p[i + 2]); p[i] = p[i + 1] = p[i + 2] = 255; p[i + 3] = on ? 255 : 0; if (on) { n++; const x = (i / 4) % W, y = Math.floor(i / 4 / W); if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } }
+  if (n < 60) return (all[id] = null); c.putImageData(d, 0, 0); const bw = x1 - x0 + 1, bh = y1 - y0 + 1, z = Math.min(1, 420 / Math.max(bw, bh)), out = mk(Math.max(1, Math.round(bw * z)), Math.max(1, Math.round(bh * z))), o = out.getContext('2d'); o.filter = 'blur(.6px)'; o.drawImage(k, x0, y0, bw, bh, 0, 0, out.width, out.height); return (all[id] = [out, (X + x0) / img.width, (Y + y0) / img.height, bw / img.width, bh / img.height]);
+}
+let order = 0;
+function flow(c, img, box, kind, part, id, now, { swirl, a = 1 } = {}) {
+  const m = mask(img, kind, part, id); if (!m) return; const [k, u, v, w, h] = m, W = k.width, H = k.height, x = box[0] + u * box[2], y = box[1] + v * box[3], bw = w * box[2], bh = h * box[3]; const o = (m.o ||= { k: mk(W, H), no: order++, at: 0 }), pad = o.k, pc = (o.c ||= pad.getContext('2d')), n = Math.floor(now / 16.7);
+  if (!o.at || now - o.at > 70 || (now - o.at > (kind === 'water' ? 24 : 40) && n % 3 === o.no % 3)) { o.at = now; // each is repainted about twenty times a second, a few in every frame
+  pc.globalCompositeOperation = 'source-over'; pc.setTransform(1, 0, 0, 1, 0, 0); pc.clearRect(0, 0, W, H); const s = now / 1000, z = W / bw, lay = (q, dx, dy, al) => { const t = pc.createPattern(texture(kind), 'repeat'); t.setTransform(new DOMMatrix([q * z, 0, 0, q * z, md(dx, TS * q) * z, md(dy, TS * q) * z])); pc.globalAlpha = al; pc.fillStyle = t; pc.fillRect(0, 0, W, H); };
+  if (kind === 'water') { lay(1, 0, s * 190, 0.85); lay(1.7, 9, s * 260, 0.5); } else if (kind === 'ghost' || kind === 'arcane') { lay(0.8, s * 5, -s * 20, 0.85); lay(1.3, -s * 7, -s * 13, 0.6); } else { lay(1.1, s * 9, s * 5, 0.9); lay(0.6, -s * 7, s * 9, 0.6); }
+  if (swirl) { pc.save(); pc.globalAlpha = 0.95; pc.translate((swirl[0] - x) * z, (swirl[1] - y) * z); pc.scale(swirl[2] * z, swirl[3] * z); pc.rotate(s * 0.9); pc.drawImage(spiral(), -1.08, -1.08, 2.16, 2.16); pc.restore(); }
+  pc.globalAlpha = 1; pc.globalCompositeOperation = 'destination-in'; pc.drawImage(k, 0, 0); }
+  c.save(); c.imageSmoothingQuality = 'low'; c.globalAlpha = a * (0.86 + 0.14 * Math.sin(now / 640)); c.drawImage(pad, 0, 0, W, H, x, y, bw, bh); c.restore();
+}
+// ---- spirits
+const dots = {};
+export function dot(c, x, y, r, rgb, a = 1, tail = false) { const id = rgb + tail; let k = dots[id]; if (!k) { k = dots[id] = mk(48, 48); const d = k.getContext('2d'), g = d.createRadialGradient(24, 24, 0, 24, 24, 24); g.addColorStop(0, tail ? `rgba(${rgb},.5)` : 'rgba(255,255,255,1)'); g.addColorStop(tail ? 0.3 : 0.16, `rgba(${rgb},${tail ? 0.3 : 0.95})`); g.addColorStop(0.5, `rgba(${rgb},${tail ? 0.13 : 0.28})`); g.addColorStop(1, `rgba(${rgb},0)`); d.fillStyle = g; d.fillRect(0, 0, 48, 48); } c.globalAlpha = Math.max(0, Math.min(1, a)); c.drawImage(k, x - r, y - r, r * 2, r * 2); }
+/** a jagged spark between two points */
+function bolt(c, p, q, rgb, seed, a) { const n = 11, pts = Array.from({ length: n + 1 }, (_, i) => { const t = i / n, e = Math.sin(t * Math.PI); return [p[0] + (q[0] - p[0]) * t + (hash(i, seed, 1) - 0.5) * 46 * e, p[1] + (q[1] - p[1]) * t - 34 * e + (hash(i, seed, 2) - 0.5) * 46 * e]; }); c.save(); c.globalCompositeOperation = 'lighter'; c.lineJoin = 'round'; for (const [w, o] of [[7, 0.16], [3, 0.4], [1.2, 0.95]]) { c.strokeStyle = `rgba(${w < 2 ? '255,255,255' : rgb},${o * a})`; c.lineWidth = w; c.beginPath(); pts.forEach((s, i) => (i ? c.lineTo(...s) : c.moveTo(...s))); c.stroke(); } c.restore(); }
+// ---- small walking figures
+let M = {}; fetch('/art/march/index.json').then((r) => r.json()).then((j) => { M = j; }).catch(() => { /* nobody strolls */ });
+const STOUT = /^(miner|crossbow|shieldbearer|runesmith)$/;
+const rims = new Map();
+/** one guard at its post on the map: it stands, looks about, and paces a few steps; false while its pictures load */
+export function sentry(c, id, x, y, h, now, seed, quiet) {
+  id = id.replace('+', ''); const m = M[id], i = m && pic(`/art/march/${id}.webp`); if (!i || !m.idle) return false; let r = rims.get(id); if (!r) rims.set(id, (r = clearer(i, 0.013 * m.tall)));
+  const T = 7600 + (seed * 977 % 4200), t = ((now + seed * 1733) % T) / T, q = quiet ? 0 : t < 0.36 ? 0 : t < 0.5 ? (t - 0.36) / 0.14 : t < 0.86 ? 1 : (1 - t) / 0.14, walks = !quiet && ((t >= 0.36 && t < 0.5) || t >= 0.86), flip = !quiet && t >= 0.36 && t < 0.86 && !(t > 0.72), d = 26 * (0.5 - q);
+  const f = walks ? Math.floor(md((q * 26) / (h * 0.62), 1) * m.n) : m.idle[0] + Math.floor((quiet ? 0 : md(now / 1900 + seed * 0.37, 1)) * m.idle[1]), z = h * Math.pow(m.m / 1.8, 0.3) / m.tall, [sx, sy] = STOUT.test(id) ? [0.92, 0.77] : [1, 1];
+  c.save(); c.translate(x + d, y); if (flip) c.scale(-1, 1); const [k, e] = fitted(r, z * c.getTransform().d); c.imageSmoothingQuality = 'low'; c.drawImage(k, (f % m.cols) * m.w * e, Math.floor(f / m.cols) * m.h * e, m.w * e, m.h * e, -m.foot[0] * z * sx, -m.foot[1] * z * sy, m.w * z * sx, m.h * z * sy); c.restore(); return true;
+}
+/** the winged creatures of a people circle over their town on the map; called once behind it and once in front */
+export function circling(c, f, x, y, now, seed, front) { const id = LIFE[f]?.fly?.[0]; if (!id || still()) return; const a = now / 3100 + seed, s = Math.sin(a); if (s > 0 !== front) return; const k = 1 + s * 0.14; stroll(c, id, x + Math.cos(a) * 62, y + s * 15 + Math.sin(now / 900) * 3, 17 * k, now / 1000 + seed, s > 0); }
+/** draws a walking or flying creature; h = height of a man at this spot, turn = how far through its stride (0 to 1) */
+export function stroll(c, id, x, y, h, turn, flip, a = 1) { const m = M[id], i = m && pic(`/art/march/${id}.webp`); if (!i) return false; const z = h * Math.pow(m.m / 1.8, 0.45) / m.tall, f = Math.floor(md(turn, 1) * m.n), [sx, sy] = STOUT.test(id) ? [0.92, 0.77] : [1, 1]; c.save(); c.globalAlpha *= a; c.translate(x, y); if (flip) c.scale(-1, 1); c.imageSmoothingQuality = 'low'; const [k, q] = fitted(i, z * c.getTransform().d); c.drawImage(k, (f % m.cols) * m.w * q, Math.floor(f / m.cols) * m.h * q, m.w * q, m.h * q, -m.foot[0] * z * sx, -m.foot[1] * z * sy, m.w * z * sx, m.h * z * sy); c.restore(); return true; }
+export const shade = (c, x, y, r, a = 0.34) => { c.save(); c.translate(x, y); c.scale(1, 0.26); const g = c.createRadialGradient(0, 0, 0, 0, 0, r); g.addColorStop(0, `rgba(10,8,14,${a})`); g.addColorStop(1, 'rgba(10,8,14,0)'); c.fillStyle = g; c.fillRect(-r, -r, r * 2, r * 2); c.restore(); };
+/** cloth in the wind: the picture is drawn in thin upright strips that ride a wave */
+export function cloth(c, img, sx, sy, sw, sh, x, y, w, h, now, seed = 0, amp = 0.16) { const n = Math.max(8, Math.min(40, Math.round(w / 1.5))); for (let i = 0; i < n; i++) { const t = i / n, d = Math.sin(now / 190 + seed - t * 5.2) * h * amp * Math.min(1, t * 1.6); c.drawImage(img, sx + sw * t, sy, sw / n, sh, x + w * t, y + d, w / n + 0.6, h); } }
+// ---- what lives where, in the coordinates of the 1600 by 900 town picture. fires: [building, x, foot, height]
+const RED = '255,96,60', GREEN = '110,255,160', BLUE = '130,205,255', GOLD = '255,222,130', VIOLET = '226,130,255', FLAGW = [[200, 226, 26, 17], [1402, 226, 27, 17]], BIG = [[1167, 641, 55, 41], [1245, 628, 56, 39], [1322, 650, 56, 41]];
+const LIFE = {
+  night: { flow: { '*': ['violet'] }, witch: [['d5', 153, 690, 46]], orbit: [['spire', 424, 0.36, 104, VIOLET, 3], ['spire', 424, 0.6, 96, VIOLET, 2]], bolts: VIOLET, flags: { walls3: [[196, 189, 26, 15], [1405, 189, 27, 15]] } },
+  sand: { fly: ['phoenix', 6], fires: [['hall', 745, 602, 64], ['hall', 879, 602, 64], ['d6', 1190, 370, 100], ['d6', 1089, 567, 60], ['d6', 1257, 579, 60], ['d5', 158, 686, 56], ['d5', 285, 673, 56]], orbit: [['spire', 430, 0.33, 86, GOLD, 2], ['spire', 434, 0.44, 86, GOLD, 2], ['spire', 434, 0.53, 86, GOLD, 2]], flags: { walls3: [[200, 235, 26, 14], [1401, 235, 27, 14]], spire3: [[423, 80, 33, 16]], d2: [[1161, 456, 38, 18]] } },
+  crown: { fly: ['griffin', 6], flags: { walls3: FLAGW, hall3: [[812, 34, 32, 18]], d6: [[1112, 317, 31, 18], [1262, 322, 34, 18]] } },
+  green: { fly: ['greendragon', 6], flow: { d6: ['water', [1192, 440, 100, 212]] }, orbit: [['hall', 811, 0.62, 128, GOLD, 4], ['spire', 440, 0.62, 78, GOLD, 3]], flags: { walls3: [FLAGW[1]] } },
+  grave: { fly: ['bonedragon', 6], flow: { '*': ['ghost'] }, orbit: [['spire', 428, 0.1, 46, GREEN, 2], ['spire', 430, 0.32, 88, GREEN, 3], ['spire', 436, 0.58, 92, GREEN, 2]], souls: GREEN, bolts: GREEN, ghost: [['d3', 505, 742, 34], ['d4', 1410, 690, 62]], flags: { walls3: FLAGW } },
+  ash: { flow: { '*': ['lava'], bg: ['lava', [0, 480, 1600, 420]] }, swirl: ['d6', 1176, 503, 78, 70], fires: [['hall3', 811, 194, 104], ['d6', 1067, 570, 78], ['d6', 1283, 582, 78], ['d2', 1041, 662, 80], ['d2', 1165, 670, 80], ['d4', 1484, 488, 62]], pool: ['d1', 297, 788, 62], volcano: [1281, 126], eyes: [['hall3', 797, 457], ['hall3', 823, 457]], flags: { hall3: [[635, 116, 32, 19], [990, 116, 33, 19]], walls3: FLAGW } },
+  iron: { fires: [['hall', 734, 607, 76], ['hall', 887, 607, 76], ['spire', 384, 600, 52], ['d6', 1284, 585, 80], ['d1', 364, 799, 62]], orbit: [['spire', 438, 0.5, 74, RED, 3]], eyes: [['hall3', 801, 521], ['hall3', 823, 521]], flags: { hall3: [[762, 174, 51, 32], [862, 174, 51, 32]] } },
+  spire: { fly: ['gargoyle', 3], flow: { '*': ['arcane'], bg: ['arcane', [0, 440, 1600, 460]] }, orbit: [['spire', 433, 0.33, 92, BLUE, 2], ['spire', 435, 0.44, 92, BLUE, 2], ['spire', 436, 0.55, 90, BLUE, 2], ['d6', 1184, 0.52, 125, GOLD, 4]], bolts: BLUE, flags: { walls3: [[201, 257, 26, 15], [1400, 257, 27, 15]] } },
+  forge: { flow: { hall: ['gold', [772, 440, 76, 172]], d5: ['gold', [168, 610, 104, 96]] }, fires: [['hall', 753, 590, 74], ['hall', 868, 590, 74], ['d6', 1097, 579, 68], ['d6', 1246, 590, 72], ['d5', 256, 459, 52]], sparks: ['d5', 226, 690], flags: { walls3: FLAGW } },
+  moor: { fly: ['eagle', 4], fires: [['hall', 746, 630, 66], ['hall', 879, 630, 66], ['spire', 518, 589, 46]], orbit: [['spire', 437, 0.1, 62, GREEN, 3]], eyes: [['hall3', 800, 298], ['hall3', 823, 298]], flags: { hall3: [[750, 359, 41, 25], [873, 359, 46, 25]] } },
+};
+for (const l of Object.values(LIFE)) (l.flags ||= {}).muster = BIG;
+const cuts = new WeakMap();
+export class Life {
+  constructor(view) { this.v = view; this.clear(); }
+  clear() { this.souls = []; this.back = []; this.bolt = null; this.next = {}; this.fly = null; this.walk = null; this.sink = (p) => this.back.push(p); }
+  get L() { return LIFE[this.v.t.faction] || {}; }
+  xy(x, y) { const v = this.v; return [v.ox + x / 1600 * v.w, v.oy + y / 900 * v.h]; }
+  /** true once in a while: about every a to b seconds */
+  due(k, now, a, b, first = a) { if (this.next[k] === undefined) this.next[k] = now + R(first * 0.5, first) * 1000; if (now < this.next[k]) return false; this.next[k] = now + R(a, b) * 1000; return true; }
+  has(k) { return this.v.L.find((q) => q === k || (q.length > k.length && q.startsWith(k) && /^(hall|walls|spire)$/.test(k))); }
+  /** just behind the buildings: sky, land and whoever flies there */
+  sky(c, now, dt, W, H) {
+    if (still()) return; const L = this.L, v = this.v, z = v.w / 1600, bg = v.img('bg'); if (bg && L.flow?.bg) this.stream(c, 'bg', bg, [v.ox - 8, v.oy - 5, v.w + 16, v.h + 10], L.flow.bg, now);
+    if (L.volcano) { const [x, y] = this.xy(...L.volcano); lamp(c, x, y, 70 * z, now, 2, '255,150,40', 1.5); if (Math.random() < 0.09) this.sink({ kind: 'puff', x: x + R(-6, 6) * z, y, vx: R(3, 10), vy: R(-20, -11), drag: 0.9, r: 9 * z, grow: 4, life: R(4, 6), col: 'rgba(58,34,34,.36)' }); if (this.due('blast', now, 5, 10, 3)) this.blast = now + 1700; if (now < this.blast) burst(this.sink, x, y, { n: 3, v: 120 * z, dir: -Math.PI / 2, cone: 0.42, g: 110 * z, drag: 0.7, r: 2.6 * z, life: 1.8, col: ['#fff0a0', '#ffc040', '#ff7a20'] }); }
+    this.back = this.back.filter((p) => step(c, p, dt));
+    if (L.fly && this.has('d' + L.fly[1])) { if (!this.fly && this.due('fly', now, 9, 18, 4)) { const d = Math.random() < 0.5 ? 1 : -1; this.fly = { d, x: d > 0 ? -140 * z : v.aw + 140 * z, y: v.oy + v.h * R(0.13, 0.24), s: R(0.8, 1.15), t0: now }; } const f = this.fly; if (f) { f.x += f.d * 105 * z * f.s * dt; stroll(c, L.fly[0], f.x, f.y + Math.sin(now / 1100) * 9 * z, 62 * z * f.s, (now - f.t0) / 1000, f.d < 0, 0.96); if (f.x < -200 * z || f.x > v.aw + 200 * z) this.fly = null; } }
+  }
+  stream(c, k, img, box, [kind, part], now) { const v = this.v; let p = null; if (part) { const x = (v.ox + part[0] / 1600 * v.w - box[0]) / box[2], y = (v.oy + part[1] / 900 * v.h - box[1]) / box[3], x2 = x + part[2] / 1600 * v.w / box[2], y2 = y + part[3] / 900 * v.h / box[3], a = Math.max(0, x), b = Math.max(0, y); p = [a, b, Math.min(1, x2) - a, Math.min(1, y2) - b]; if (p[2] <= 0 || p[3] <= 0) return; } const s = this.L.swirl, q = s && s[0] === k ? [...this.xy(s[1], s[2]), s[3] / 1600 * v.w, s[4] / 1600 * v.w] : null; flow(c, img, box, kind, p, k + kind, now, { swirl: q }); }
+  ring(c, k, front, now) { for (const [key, cx, f, rx, rgb, n] of this.L.orbit || []) { if (!k.startsWith(key)) continue; const b = this.v.core(k); if (!b) continue; const z = this.v.w / 1600, [x] = this.xy(cx, 0), y = b[1] + b[3] * f; c.save(); c.globalCompositeOperation = 'lighter'; for (let i = 0; i < n; i++) for (let j = 0; j < 26; j++) { const a = now / (1500 + rx * 6) * (f * 100 % 2 < 1 ? 1 : -1) + i / n * 6.283 - j * 0.04 * (f * 100 % 2 < 1 ? 1 : -1), s = Math.sin(a); if (s > 0 !== front) continue; dot(c, x + Math.cos(a) * rx * z, y + s * rx * 0.24 * z + Math.sin(now / 700 + i * 2) * 7 * z, (j ? 13 - j * 0.4 : 10) * z, rgb, j ? 0.75 * (1 - j / 26) : 0.9, j > 0); } c.restore(); } }
+  /** the building without its flags, which are waved by hand */
+  bare(k, img, box) { const F = this.L.flags?.[k]; if (!F) return null; let e = cuts.get(img); if (!e) { const v = this.v, k2 = mk(img.width, img.height), c = k2.getContext('2d'); c.drawImage(img, 0, 0); const r = F.map(([x, y, w, h]) => [((x / 1600 * v.w + v.ox) - box[0]) / box[2] * img.width, ((y / 900 * v.h + v.oy) - box[1]) / box[3] * img.height, w / 1600 * v.w / box[2] * img.width, h / 900 * v.h / box[3] * img.height]); for (const q of r) c.clearRect(...q); cuts.set(img, (e = { img: k2, r })); } return e; }
+  /** the flags of a building */
+  flags(c, k, img, [x, y, w, h], now) { const e = this.bare(k, img, [x, y, w, h]); if (!e) return; const old = c.imageSmoothingQuality; c.imageSmoothingQuality = 'low'; e.r.forEach(([a, b, p, q], i) => cloth(c, img, a, b, p, q, x + a / img.width * w, y + b / img.height * h, p / img.width * w, q / img.height * h, now, i * 2.1 + k.length)); c.imageSmoothingQuality = old; }
+  /** draws one standing building with everything that moves on it */
+  paint(c, k, img, box, now) {
+    if (still()) { c.drawImage(img, ...box); return; } this.ring(c, k, false, now); const e = this.bare(k, img, box); c.save(); if (e) c.imageSmoothingQuality = 'low'; c.drawImage(e?.img || img, ...box); c.restore(); this.flags(c, k, img, box, now);
+  }
+  /** light and fire on a building, once its picture stands */
+  lights(c, k, img, box, now, dt) {
+    if (still()) return; const L = this.L, z = this.v.w / 1600, on = ([key]) => k === key || (k.startsWith(key) && !/^d/.test(key)), fl = L.flow && (L.flow[k] || Object.entries(L.flow).find(([q]) => q === 'hall' && k.startsWith('hall'))?.[1] || (L.flow['*'] && /^(hall|spire|d)/.test(k) && L.flow['*'])); if (fl) this.stream(c, k, img, box, fl, now);
+    for (const [set, tone, rgb] of [[L.fires, 'fire', '255,150,60'], [L.ghost, 'ghost', GREEN], [L.witch, 'violet', VIOLET]]) (set || []).forEach((f, i) => { if (!on(f)) return; const [x, y] = this.xy(f[1], f[2]); flame(c, x, y, f[3] * z, now, i + 1, tone); lamp(c, x, y - f[3] * z * 0.35, f[3] * z * 1.5, now, i * 2, rgb, 0.7); });
+    for (const e of L.eyes || []) if (on(e)) { const [x, y] = this.xy(e[1], e[2]); lamp(c, x, y, 20 * z, now, 1, this.v.t.faction === 'moor' ? GREEN : '255,80,30', 1.7); }
+    if (L.pool && on(L.pool)) { const [x, y] = this.xy(L.pool[1], L.pool[2]), r = L.pool[3] * z; if (this.due('pop', now, 0.25, 0.9)) { const a = x + R(-0.8, 0.8) * r, b = y + R(-0.2, 0.2) * r; this.v.p.push({ kind: 'ring', x: a, y: b, r: 3 * z, grow: 3.4, flat: 0.4, col: '#fff2a8', w: 2 * z, life: 0.45 }); burst((p) => this.v.p.push(p), a, b, { n: 5, v: 105 * z, dir: -Math.PI / 2, cone: 0.5, g: 260 * z, drag: 0.7, r: 3.4 * z, life: 0.95, col: ['#ffd860', '#ff9a30', '#ff6a18'] }); } }
+    if (L.sparks && on(L.sparks) && this.due('hammer', now, 0.7, 1.5)) { const [x, y] = this.xy(L.sparks[1], L.sparks[2]); burst((p) => this.v.p.push(p), x, y, { n: 13, v: 190 * z, dir: -Math.PI / 2 + 0.3, cone: 1.1, g: 330 * z, drag: 0.5, r: 2.2 * z, life: 0.6, col: ['#fff6c8', '#ffd060', '#ff9a30'], add: true }); }
+    this.ring(c, k, true, now);
+  }
+  /** in front of the town: souls, sparks between the towers, and people on the road */
+  front(c, now, dt) {
+    if (still()) return; const L = this.L, v = this.v, z = v.w / 1600, sp = this.has('spire'), b = sp && v.core(sp), tip = b && [this.xy(424, 0)[0], b[1]], hall = this.has('hall'), hb = hall && v.core(hall);
+    if (L.souls) { if (this.souls.length < 9 && this.due('soul', now, 0.6, 1.7, 0.6)) { const g = this.has('d1') ? [R(195, 410), R(775, 815)] : [R(150, 1450), R(700, 840)]; this.souls.push({ g, t0: now, life: R(5200, 8200), ph: R(0, 6), r: R(9, 14), to: tip ? [424, (b[1] - v.oy) / v.h * 900] : [g[0] + R(-60, 60), 160] }); }
+      c.save(); c.globalCompositeOperation = 'lighter'; this.souls = this.souls.filter((s) => { const q0 = (now - s.t0) / s.life; if (q0 >= 1) return false; for (let j = 30; j >= 0; j--) { const q = q0 - j * 0.004; if (q < 0) continue; const e = q ** 1.7, x = s.g[0] + (s.to[0] - s.g[0]) * e + Math.sin(q * 11 + s.ph) * 34 * (1 - q), y = s.g[1] + (s.to[1] - s.g[1]) * (0.35 * q + 0.65 * q * q), [X, Y] = this.xy(x, y); dot(c, X, Y, s.r * (j ? 1.35 - j / 32 : 1) * (1 - q * 0.45) * z, L.souls, 0.8 * (1 - j / 31) * sm(0, 0.12, q0) * sm(1, 0.86, q0), j > 0); } return true; }); c.restore(); if (tip) lamp(c, tip[0], tip[1] + 12 * z, 74 * z, now, 1, L.souls, 1.2); }
+    if (L.bolts && tip && hb) { if (this.due('bolt', now, 3.5, 8, 3)) this.bolt = { t0: now, seed: Math.floor(R(1, 999)) }; const o = this.bolt; if (o) { const q = (now - o.t0) / 620; if (q >= 1) this.bolt = null; else { const e = [this.xy(811, 0)[0], hb[1] + 4]; bolt(c, tip, e, L.bolts, o.seed + Math.floor(q * 7), (1 - q) ** 0.7); lamp(c, ...tip, 60 * z, now, 0, L.bolts, 2 * (1 - q)); lamp(c, ...e, 60 * z, now, 0, L.bolts, 2 * (1 - q)); } } }
+    if (!this.walk && this.due('walk', now, 4, 11, 2.5)) { const own = factionUnits(v.t.faction).filter((u) => u.tier < 6 && M[u.id] && v.t.built.includes('d' + u.tier)); if (own.length) { const u = own[Math.floor(Math.random() * own.length)], d = Math.random() < 0.5 ? 1 : -1; this.walk = { id: u.id, d, x: d > 0 ? -70 * z : v.aw + 70 * z, y: R(880, 888), far: 0 }; } }
+    const w = this.walk; if (w) { const h = 82 * z, go = 0.72 * h * dt; w.x += w.d * go; w.far += go; const y = Math.min(this.xy(0, w.y)[1], v.low - 8); shade(c, w.x, y, h * 0.42); stroll(c, w.id, w.x, y, h, w.far / (h * 0.68), w.d < 0); if (w.x < -90 * z || w.x > v.aw + 90 * z) this.walk = null; }
+  }
+}

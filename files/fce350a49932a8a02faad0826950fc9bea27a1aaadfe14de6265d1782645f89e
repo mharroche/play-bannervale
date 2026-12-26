@@ -1,0 +1,38 @@
+// Effects drawn above the whole page: sparks, dust, coins that fly to the purse, day banners, victory showers.
+const cv = document.createElement('canvas'); cv.id = 'fxl'; cv.setAttribute('aria-hidden', 'true'); document.body.append(cv); const c = cv.getContext('2d'); let P = [], on = false, last = 0;
+export const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const R = (a, b) => a + Math.random() * (b - a);
+/** keeps the effects above whatever window was opened last */
+export const home = (el = document.body) => { if (!cv.showPopover) return el.append(cv); if (!cv.isConnected) document.body.append(cv); cv.popover = 'manual'; if (cv.matches(':popover-open')) cv.hidePopover(); cv.showPopover(); };
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; const d = Math.min(2, devicePixelRatio || 1), W = innerWidth, H = innerHeight; if (cv.width !== Math.round(W * d) || cv.height !== Math.round(H * d)) { cv.width = Math.round(W * d); cv.height = Math.round(H * d); }
+  c.setTransform(d, 0, 0, d, 0, 0); c.clearRect(0, 0, W, H); P = P.filter((p) => step(c, p, dt)); if (P.length) requestAnimationFrame(frame); else { on = false; c.clearRect(0, 0, W, H); }
+}
+export const add = (p) => { if (P.length < 900) P.push(p); if (!on) { on = true; last = performance.now(); requestAnimationFrame(frame); } };
+/** moves and draws one particle; also used by the map, town and battle canvases */
+export function step(k, p, dt) {
+  if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return false; // one bad particle must never stop the picture
+  p.age = (p.age || 0) + dt; if (p.age < 0) return true; const q = p.age / p.life; if (q >= 1) { p.end?.(); return false; }
+  if (p.to) { const e = q * q * (3 - 2 * q); p.x = p.x0 + (p.to[0] - p.x0) * e + Math.sin(q * Math.PI) * (p.bow || 0); p.y = p.y0 + (p.to[1] - p.y0) * e - Math.sin(q * Math.PI) * (p.arc || 0); }
+  else { p.vy = (p.vy || 0) + (p.g || 0) * dt; const f = Math.pow(p.drag ?? 0.4, dt); p.vx = (p.vx || 0) * f; p.vy *= f; p.x += p.vx * dt + (p.sway ? Math.sin(p.age * 3 + p.sway) * 14 * dt : 0); p.y += p.vy * dt; }
+  const a = p.fade === 'in' ? Math.sin(q * Math.PI) : 1 - q * q, r = p.r * (1 + (p.grow || 0) * q); k.save(); k.globalAlpha *= a * (p.a ?? 1); if (p.add) k.globalCompositeOperation = 'lighter';
+  if (p.kind === 'coin') { k.translate(p.x, p.y); k.scale(Math.abs(Math.cos(p.age * 11 + p.r)) * 0.85 + 0.15, 1); k.fillStyle = '#8a5a12'; k.beginPath(); k.arc(0, 1, r, 0, 7); k.fill(); k.fillStyle = p.col || '#f4c451'; k.beginPath(); k.arc(0, 0, r, 0, 7); k.fill(); k.fillStyle = '#fff0b8'; k.beginPath(); k.arc(-r * 0.3, -r * 0.3, r * 0.35, 0, 7); k.fill(); }
+  else if (p.kind === 'puff') { const g = k.createRadialGradient(p.x, p.y, 0, p.x, p.y, r); g.addColorStop(0, p.col); g.addColorStop(1, p.col.replace(/[\d.]+\)$/, '0)')); k.fillStyle = g; k.beginPath(); k.arc(p.x, p.y, r, 0, 7); k.fill(); }
+  else if (p.kind === 'ring') { k.strokeStyle = p.col; k.lineWidth = p.w || 3; k.beginPath(); k.ellipse(p.x, p.y, r, r * (p.flat || 1), 0, 0, 7); k.stroke(); }
+  else if (p.kind === 'leaf') { k.translate(p.x, p.y); k.rotate(p.age * 2 + p.r); k.fillStyle = p.col; k.beginPath(); k.ellipse(0, 0, r, r * 0.45 * Math.abs(Math.cos(p.age * 4)) + 0.6, 0, 0, 7); k.fill(); }
+  else if (p.kind === 'pic') { if (p.img) k.drawImage(p.img, p.x - r, p.y - r, r * 2, r * 2 * p.img.height / p.img.width); }
+  else if (p.kind === 'streak') { const m = Math.hypot(p.vx, p.vy) || 1; k.strokeStyle = p.col; k.lineWidth = r; k.lineCap = 'round'; k.beginPath(); k.moveTo(p.x, p.y); k.lineTo(p.x - (p.vx / m) * r * 5, p.y - (p.vy / m) * r * 5); k.stroke(); }
+  else { k.fillStyle = p.col; k.beginPath(); k.arc(p.x, p.y, Math.max(0.3, r * (p.shrink ? 1 - q : 1)), 0, 7); k.fill(); }
+  k.restore(); return true;
+}
+export const burst = (push, x, y, o = {}) => { const n = calm() ? 6 : o.n || 24; for (let i = 0; i < n; i++) { const a = o.dir !== undefined ? o.dir + R(-(o.cone || 0.6), o.cone || 0.6) : R(0, 6.28), v = R(0.35, 1) * (o.v || 220); push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - (o.up || 0), g: o.g ?? 420, drag: o.drag ?? 0.25, r: R(0.5, 1) * (o.r || 3.4), life: R(0.5, 1) * (o.life || 0.9), col: Array.isArray(o.col) ? o.col[i % o.col.length] : o.col || '#ffd98a', kind: o.kind, add: o.add, shrink: true, age: -R(0, o.spread || 0) }); } };
+export const dust = (push, x, y, w, n = 16, col = 'rgba(196,176,142,.55)') => { if (calm()) n = 4; for (let i = 0; i < n; i++) push({ kind: 'puff', x: x + R(-w, w), y: y + R(-4, 6), vx: R(-50, 50), vy: R(-46, -6), r: R(9, 26), grow: 1.4, life: R(0.7, 1.6), col, drag: 0.3, age: -R(0, 0.25) }); };
+const mid = (el) => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+/** coins or other pieces fly from one element (or point) to another; the target bumps as they land */
+export function fly(from, to, { n = 9, kind = 'coin', col, img, r = 7 } = {}) { const a = Array.isArray(from) ? from : from && mid(from), b = to && mid(to); if (!a || !b || calm()) return; for (let i = 0; i < n; i++) add({ kind, img, col, r: R(0.75, 1) * r, x: a[0], y: a[1], x0: a[0] + R(-14, 14), y0: a[1] + R(-10, 10), to: b, arc: R(30, 110), bow: R(-50, 50), life: R(0.55, 0.85), age: -i * 0.045, fade: 'in', a: 1.3, end: i % 3 ? null : () => bump(to) }); }
+export function bump(el) { if (!el || calm()) return; el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
+export function sparkle(el, col = ['#ffe7a0', '#f4c451', '#fff8dc']) { if (!el) return; const r = el.getBoundingClientRect(); for (let i = 0; i < (calm() ? 4 : 26); i++) add({ x: R(r.left, r.right), y: R(r.top, r.bottom), vx: R(-20, 20), vy: R(-90, -20), r: R(1.2, 3), life: R(0.6, 1.3), col: col[i % col.length], add: true, shrink: true, age: -R(0, 0.3) }); }
+export function banner(big, small = '', cls = '') { document.querySelector('.banner')?.remove(); const d = document.createElement('div'); d.className = 'banner ' + cls; const b = document.createElement('b'), s = document.createElement('span'); b.textContent = big; s.textContent = small; d.append(b, s); document.body.append(d); setTimeout(() => d.remove(), 2400); }
+export function shower(good = true) { if (calm()) return; const col = good ? ['#f4c451', '#fff0b8', '#c8443c', '#3f7fc4'] : ['#6b6470', '#8d8790']; for (let i = 0; i < 170; i++) add({ kind: 'leaf', x: R(0, innerWidth), y: R(-60, -10), vy: R(60, 170), vx: R(-20, 20), g: 14, drag: 0.9, sway: R(0.1, 6), r: R(3, 7), life: R(3, 6), col: col[i % col.length], age: -R(0, 1.6) }); }
+/** numbers in the resource bar roll to their new value */
+export function roll(el, from, to) { if (from === to || calm()) { el.textContent = to; return; } const t0 = performance.now(); const f = (now) => { const q = Math.min(1, (now - t0) / 600), e = 1 - (1 - q) ** 3; el.textContent = Math.round(from + (to - from) * e); if (q < 1 && el.isConnected) requestAnimationFrame(f); }; f(t0); }

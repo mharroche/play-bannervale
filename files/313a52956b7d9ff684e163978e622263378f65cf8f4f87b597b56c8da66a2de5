@@ -1,0 +1,27 @@
+# The lobby on Fly. It sleeps when nobody uses it and wakes by itself when somebody opens "Play with friends" or hosts a match.
+# Deploy from the project folder:  fly deploy -c match/fly/fly.toml      (your own copy: add  -a YOUR-APP, see HANDOFF.md part 7). Always exactly ONE machine.
+app = "bannervale-lobby"
+primary_region = "ewr"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8080"
+  HOST = "0.0.0.0"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 400
+    hard_limit = 500
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
